@@ -1,4 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#2563eb"/>
-  <text x="50%" y="55%" font-size="280" text-anchor="middle" dominant-baseline="middle">🔒</text>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="148" y="232" width="216" height="164" rx="34"/>
+    <path d="M192 232v-48a64 64 0 0 1 128 0v48"/>
+    <circle cx="256" cy="314" r="18" fill="#ffffff" stroke="none"/>
+  </g>
 </svg>

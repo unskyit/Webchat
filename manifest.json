@@ -1,14 +1,14 @@
 {
   "name": "Webchat",
   "short_name": "Webchat",
-  "description": "True P2P Serverless Chat",
+  "description": "True P2P Serverless Chat & Fast File Transfer",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#09090b",
+  "theme_color": "#2563eb",
   "icons": [
     {
-      "src": "icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

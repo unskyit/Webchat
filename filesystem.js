@@ -3,24 +3,34 @@
 const FileSystem = {
   directoryHandle: null,
   sessionFolder: null,
-  
-  // FIX: Explicitly disable on Mobile. Mobile OS sandboxing (Android Scoped Storage) 
-  // traps API-saved files in invisible system folders. We want to force the native OS Download Manager.
-  isSupported: 'showDirectoryPicker' in window && !(/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)),
+  folderName: null,
+
+  // Explicitly disable on Mobile: Android Scoped Storage / iOS sandboxing traps API-saved files.
+  // Mobile browsers route files cleanly to the native Downloads folder.
+  isSupported:
+    'showDirectoryPicker' in window &&
+    !/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent),
 
   async requestDirectory() {
     if (!this.isSupported) {
-      alert("Direct folder selection is restricted on mobile devices. Files will automatically route to your public Downloads folder.");
+      if (window.App && App.showAlert) {
+        App.showAlert(
+          'Direct folder selection is restricted on mobile devices. Files will save through your device Downloads folder.',
+          'Mobile Storage'
+        );
+      }
       return false;
     }
     try {
       this.directoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-      // Create a timestamped session subfolder automatically
       const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      this.sessionFolder = await this.directoryHandle.getDirectoryHandle(`Webchat-Session-${dateStr}`, { create: true });
+      this.folderName = `Webchat-Session-${dateStr}`;
+      this.sessionFolder = await this.directoryHandle.getDirectoryHandle(this.folderName, { create: true });
       return true;
     } catch (e) {
-      console.warn("Directory selection failed or was aborted:", e);
+      if (e && e.name !== 'AbortError') {
+        console.warn('Directory selection failed:', e);
+      }
       return false;
     }
   },
@@ -28,12 +38,12 @@ const FileSystem = {
   async createWritable(filename) {
     if (!this.sessionFolder) return null;
     try {
-      const fileHandle = await this.sessionFolder.getFileHandle(filename, { create: true });
-      // Returns a FileSystemWritableFileStream to pipe chunks directly to disk
+      const safeName = Utils.sanitizeFilename(filename);
+      const fileHandle = await this.sessionFolder.getFileHandle(safeName, { create: true });
       const stream = await fileHandle.createWritable();
-      return { stream, fileHandle }; 
+      return { stream, fileHandle };
     } catch (e) {
-      console.error("Failed to create writable stream:", e);
+      console.error('Failed to create writable stream:', e);
       return null;
     }
   }

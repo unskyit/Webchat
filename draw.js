@@ -1,95 +1,153 @@
-// draw.js - Algorithmic Resolution-Independent Canvas Controller
+// draw.js - High-DPI Resolution-Independent Collaborative Canvas Controller
 
 const DrawController = {
-  canvas: null, ctx: null, 
-  isActive: false, isDrawing: false, currentMode: null,
-  color: '#ff0000', width: 3,
-  myStrokes: [], peerStrokes: [], 
-  activeStrokeId: null, activeStroke: null,
+  canvas: null,
+  ctx: null,
+  isActive: false,
+  isDrawing: false,
+  currentMode: null,
+  color: '#ef4444',
+  width: 3,
+  myStrokes: [],
+  peerStrokes: [],
+  activeStrokeId: null,
+  activeStroke: null,
   onSendCommand: null,
+  _resizeHandler: null,
+  _cssWidth: 1,
+  _cssHeight: 1,
 
   init(canvasId, onSendCommand) {
     this.canvas = document.getElementById(canvasId);
+    if (!this.canvas) return;
     this.ctx = this.canvas.getContext('2d');
     this.onSendCommand = onSendCommand;
-    
+    this.myStrokes = [];
+    this.peerStrokes = [];
+    this.isActive = false;
+    this.isDrawing = false;
+
     this.resize();
-    window.addEventListener('resize', () => this.resize());
-    
+    if (this._resizeHandler) {
+      window.removeEventListener('resize', this._resizeHandler);
+    }
+    this._resizeHandler = () => this.resize();
+    window.addEventListener('resize', this._resizeHandler);
+
     const start = (e) => this.startDraw(this.getPos(e));
     const move = (e) => this.draw(this.getPos(e));
     const end = () => this.endDraw();
-    
+
     this.canvas.addEventListener('mousedown', start);
     this.canvas.addEventListener('mousemove', move);
     this.canvas.addEventListener('mouseup', end);
     this.canvas.addEventListener('mouseout', end);
-    this.canvas.addEventListener('touchstart', (e) => { if(this.isActive) e.preventDefault(); start(e.touches[0]); }, { passive: false });
-    this.canvas.addEventListener('touchmove', (e) => { if(this.isActive) e.preventDefault(); move(e.touches[0]); }, { passive: false });
+    this.canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (this.isActive) e.preventDefault();
+        if (e.touches && e.touches[0]) start(e.touches[0]);
+      },
+      { passive: false }
+    );
+    this.canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (this.isActive) e.preventDefault();
+        if (e.touches && e.touches[0]) move(e.touches[0]);
+      },
+      { passive: false }
+    );
     this.canvas.addEventListener('touchend', end);
 
-    // Color Picker UI
     const colorPicker = document.getElementById('draw-color-picker');
     if (colorPicker) {
-      colorPicker.addEventListener('input', (e) => {
-        this.setColor(e.target.value);
-      });
+      this.color = colorPicker.value || '#ef4444';
+      colorPicker.addEventListener('input', (e) => this.setColor(e.target.value));
     }
+
+    const sizeBtns = document.querySelectorAll('.brush-size-btn');
+    sizeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sizeBtns.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.width = parseInt(btn.dataset.size, 10) || 3;
+      });
+    });
   },
 
   resize() {
-    if(!this.canvas) return;
+    if (!this.canvas || !this.canvas.parentElement) return;
     const parent = this.canvas.parentElement;
-    this.canvas.width = parent.clientWidth;
-    this.canvas.height = parent.clientHeight;
-    this.render(); 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this._cssWidth = Math.max(parent.clientWidth, 1);
+    this._cssHeight = Math.max(parent.clientHeight, 1);
+    this.canvas.width = Math.round(this._cssWidth * dpr);
+    this.canvas.height = Math.round(this._cssHeight * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.render();
   },
 
   toggle(state, mode = 'chat') {
+    if (!this.canvas) return;
     this.isActive = state;
     this.currentMode = state ? mode : null;
     this.canvas.classList.toggle('active', state);
-    
+
     const chatLog = document.getElementById('chat-log');
     if (state && mode === 'canvas') {
       this.canvas.classList.add('solid');
-      chatLog.classList.add('fade-out');
+      if (chatLog) chatLog.classList.add('fade-out');
     } else {
       this.canvas.classList.remove('solid');
-      chatLog.classList.remove('fade-out');
+      if (chatLog) chatLog.classList.remove('fade-out');
     }
   },
 
-  setColor(hex) { this.color = hex; },
+  setColor(hex) {
+    this.color = hex;
+  },
 
   getPos(e) {
     const rect = this.canvas.getBoundingClientRect();
-    return { x: (e.clientX - rect.left) / this.canvas.width, y: (e.clientY - rect.top) / this.canvas.height };
+    return {
+      x: (e.clientX - rect.left) / Math.max(rect.width, 1),
+      y: (e.clientY - rect.top) / Math.max(rect.height, 1)
+    };
   },
 
   startDraw(pos) {
     if (!this.isActive) return;
     this.isDrawing = true;
     this.activeStrokeId = Utils.generateId();
-    const pt = {x: pos.x, y: pos.y};
-    
+    const pt = { x: pos.x, y: pos.y };
+
     this.activeStroke = { id: this.activeStrokeId, c: this.color, w: this.width, p: [pt] };
     this.myStrokes.push(this.activeStroke);
-    
+
     if (this.onSendCommand) {
-      this.onSendCommand(JSON.stringify({v: 2, type: Protocol.TYPES.DRAW_START, id: this.activeStrokeId, c: this.color, w: this.width, p: pt}));
+      this.onSendCommand(
+        JSON.stringify({
+          v: Protocol.VERSION,
+          type: Protocol.TYPES.DRAW_START,
+          id: this.activeStrokeId,
+          c: this.color,
+          w: this.width,
+          p: pt
+        })
+      );
     }
   },
 
   draw(pos) {
-    if (!this.isDrawing) return;
-    const pt = {x: pos.x, y: pos.y};
+    if (!this.isDrawing || !this.activeStroke) return;
+    const pt = { x: pos.x, y: pos.y };
     this.activeStroke.p.push(pt);
-    
-    this.ctx.beginPath();
+
     const prev = this.activeStroke.p[this.activeStroke.p.length - 2];
-    this.ctx.moveTo(prev.x * this.canvas.width, prev.y * this.canvas.height);
-    this.ctx.lineTo(pt.x * this.canvas.width, pt.y * this.canvas.height);
+    this.ctx.beginPath();
+    this.ctx.moveTo(prev.x * this._cssWidth, prev.y * this._cssHeight);
+    this.ctx.lineTo(pt.x * this._cssWidth, pt.y * this._cssHeight);
     this.ctx.strokeStyle = this.color;
     this.ctx.lineWidth = this.width;
     this.ctx.lineCap = 'round';
@@ -97,27 +155,35 @@ const DrawController = {
     this.ctx.stroke();
 
     if (this.onSendCommand) {
-       this.onSendCommand(JSON.stringify({v: 2, type: Protocol.TYPES.DRAW_PT, id: this.activeStrokeId, p: pt}));
+      this.onSendCommand(
+        JSON.stringify({
+          v: Protocol.VERSION,
+          type: Protocol.TYPES.DRAW_PT,
+          id: this.activeStrokeId,
+          p: pt
+        })
+      );
     }
   },
 
   endDraw() {
     if (!this.isDrawing) return;
     this.isDrawing = false;
+    this.activeStroke = null;
   },
 
   handleNetworkCommand(msg) {
+    if (!this.ctx) return;
     if (msg.type === Protocol.TYPES.DRAW_START) {
-      const stroke = { id: msg.id, c: msg.c, w: msg.w, p: [msg.p] };
-      this.peerStrokes.push(stroke);
+      this.peerStrokes.push({ id: msg.id, c: msg.c, w: msg.w, p: [msg.p] });
     } else if (msg.type === Protocol.TYPES.DRAW_PT) {
-      const s = this.peerStrokes.find(st => st.id === msg.id);
+      const s = this.peerStrokes.find((st) => st.id === msg.id);
       if (s) {
         s.p.push(msg.p);
-        this.ctx.beginPath();
         const prev = s.p[s.p.length - 2];
-        this.ctx.moveTo(prev.x * this.canvas.width, prev.y * this.canvas.height);
-        this.ctx.lineTo(msg.p.x * this.canvas.width, msg.p.y * this.canvas.height);
+        this.ctx.beginPath();
+        this.ctx.moveTo(prev.x * this._cssWidth, prev.y * this._cssHeight);
+        this.ctx.lineTo(msg.p.x * this._cssWidth, msg.p.y * this._cssHeight);
         this.ctx.strokeStyle = s.c;
         this.ctx.lineWidth = s.w;
         this.ctx.lineCap = 'round';
@@ -133,88 +199,107 @@ const DrawController = {
     }
   },
 
-  download() {
-    if (this.myStrokes.length === 0 && this.peerStrokes.length === 0) return;
-    const link = document.createElement('a');
-    link.download = `Drawing-${Date.now()}.png`;
-    
+  _exportFlatCanvas() {
     const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = this.canvas.width; tempCanvas.height = this.canvas.height;
+    tempCanvas.width = this.canvas.width;
+    tempCanvas.height = this.canvas.height;
     const tCtx = tempCanvas.getContext('2d');
-    tCtx.fillStyle = '#ffffff'; tCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
+    tCtx.fillStyle = document.body.classList.contains('dark-mode') ? '#09090b' : '#ffffff';
+    tCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
     tCtx.drawImage(this.canvas, 0, 0);
-    
-    link.href = tempCanvas.toDataURL('image/png');
+    return tempCanvas;
+  },
+
+  download() {
+    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) return;
+    const link = document.createElement('a');
+    link.download = `Webchat-Drawing-${Date.now()}.png`;
+    link.href = this._exportFlatCanvas().toDataURL('image/png');
     link.click();
   },
-  
+
   async share() {
-    if (this.myStrokes.length === 0 && this.peerStrokes.length === 0) return;
-    const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = this.canvas.width; tempCanvas.height = this.canvas.height;
-    const tCtx = tempCanvas.getContext('2d');
-    tCtx.fillStyle = '#ffffff'; tCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
-    tCtx.drawImage(this.canvas, 0, 0);
-    
+    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) return;
+    const tempCanvas = this._exportFlatCanvas();
     tempCanvas.toBlob(async (blob) => {
-      const file = new File([blob], `Drawing-${Date.now()}.png`, { type: 'image/png' });
+      if (!blob) return;
+      const file = new File([blob], `Webchat-Drawing-${Date.now()}.png`, { type: 'image/png' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: 'Shared Drawing' }); } catch (err) { console.error("Share failed:", err); }
+        try {
+          await navigator.share({ files: [file], title: 'Shared Drawing' });
+        } catch (err) {
+          if (err && err.name !== 'AbortError') console.error('Share failed:', err);
+        }
       } else {
-        App.showAlert("Sharing not supported on this device/browser.");
+        App.showAlert('Native sharing is not supported on this browser. Use Download instead.', 'Unsupported');
       }
     });
   },
 
   sendAsMessage(isPeer = false) {
+    if (!this.canvas) return;
     if (this.myStrokes.length === 0 && this.peerStrokes.length === 0) {
       this.clear(false);
       return;
     }
     const dataUrl = this.canvas.toDataURL('image/png');
     App.renderDrawingMessage(dataUrl, !isPeer);
-    
+
     if (!isPeer && this.onSendCommand) {
-        this.onSendCommand(JSON.stringify({v: 2, type: Protocol.TYPES.DRAW_FINISH}));
+      this.onSendCommand(JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.DRAW_FINISH }));
     }
-    
-    this.clear(false); 
+
+    this.clear(false);
   },
-  
+
   undo(isSelf) {
-    if (isSelf) { this.myStrokes.pop(); if (this.onSendCommand) this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_UNDO)); }
+    if (isSelf) {
+      if (this.myStrokes.length === 0) return;
+      this.myStrokes.pop();
+      if (this.onSendCommand) this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_UNDO));
+    }
     this.render();
+  },
+
+  clearCanvasOnly(isSelf) {
+    this.myStrokes = [];
+    this.peerStrokes = [];
+    this.render();
+    if (isSelf && this.onSendCommand) {
+      this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_CLEAR));
+    }
   },
 
   clear(isSelf) {
-    // BUG FIX: Ensure peer ink is wiped along with local ink
     this.myStrokes = [];
-    this.peerStrokes = []; 
+    this.peerStrokes = [];
     this.render();
     this.toggle(false);
-    
+
     if (isSelf && this.onSendCommand) {
-        this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_CLEAR));
+      this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_CLEAR));
     }
 
     const tb = document.getElementById('draw-toolbar');
-    if(tb) {
+    if (tb) {
       tb.classList.add('hidden');
       tb.classList.remove('collapsed');
     }
-    document.getElementById('btn-draw-canvas').classList.remove('active-green');
-    document.getElementById('btn-draw-chat').classList.remove('active-green');
+    const btnCanvas = document.getElementById('btn-draw-canvas');
+    const btnChat = document.getElementById('btn-draw-chat');
+    if (btnCanvas) btnCanvas.classList.remove('active-green');
+    if (btnChat) btnChat.classList.remove('active-green');
   },
 
   render() {
-    if(!this.ctx) return;
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    if (!this.ctx || !this.canvas) return;
+    this.ctx.clearRect(0, 0, this._cssWidth, this._cssHeight);
     const drawPath = (s) => {
       if (!s.p || s.p.length < 2) return;
       this.ctx.beginPath();
-      this.ctx.moveTo(s.p[0].x * this.canvas.width, s.p[0].y * this.canvas.height);
+      this.ctx.moveTo(s.p[0].x * this._cssWidth, s.p[0].y * this._cssHeight);
       for (let i = 1; i < s.p.length; i++) {
-        this.ctx.lineTo(s.p[i].x * this.canvas.width, s.p[i].y * this.canvas.height);
+        this.ctx.lineTo(s.p[i].x * this._cssWidth, s.p[i].y * this._cssHeight);
       }
       this.ctx.strokeStyle = s.c;
       this.ctx.lineWidth = s.w;
