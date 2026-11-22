@@ -7,8 +7,9 @@ const DrawController = {
   isDrawing: false,
   currentMode: null,
   color: '#ef4444',
-  width: 3,
+  width: 4,
   myStrokes: [],
+  redoStack: [],
   peerStrokes: [],
   activeStrokeId: null,
   activeStroke: null,
@@ -23,6 +24,7 @@ const DrawController = {
     this.ctx = this.canvas.getContext('2d');
     this.onSendCommand = onSendCommand;
     this.myStrokes = [];
+    this.redoStack = [];
     this.peerStrokes = [];
     this.isActive = false;
     this.isDrawing = false;
@@ -61,17 +63,31 @@ const DrawController = {
     this.canvas.addEventListener('touchend', end);
 
     const colorPicker = document.getElementById('draw-color-picker');
+    const swatches = document.querySelectorAll('.draw-swatch');
+
+    const applyColor = (hex) => {
+      this.setColor(hex);
+      if (colorPicker) colorPicker.value = hex;
+      swatches.forEach((s) => s.classList.toggle('active', s.dataset.color?.toLowerCase() === hex.toLowerCase()));
+    };
+
     if (colorPicker) {
       this.color = colorPicker.value || '#ef4444';
-      colorPicker.addEventListener('input', (e) => this.setColor(e.target.value));
+      colorPicker.addEventListener('input', (e) => applyColor(e.target.value));
     }
+
+    swatches.forEach((swatch) => {
+      swatch.addEventListener('click', () => {
+        if (swatch.dataset.color) applyColor(swatch.dataset.color);
+      });
+    });
 
     const sizeBtns = document.querySelectorAll('.brush-size-btn');
     sizeBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         sizeBtns.forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
-        this.width = parseInt(btn.dataset.size, 10) || 3;
+        this.width = parseInt(btn.dataset.size, 10) || 4;
       });
     });
   },
@@ -119,6 +135,7 @@ const DrawController = {
   startDraw(pos) {
     if (!this.isActive) return;
     this.isDrawing = true;
+    this.redoStack = [];
     this.activeStrokeId = Utils.generateId();
     const pt = { x: pos.x, y: pos.y };
 
@@ -211,7 +228,10 @@ const DrawController = {
   },
 
   download() {
-    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) return;
+    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) {
+      if (window.App && App.showToast) App.showToast('Draw something first');
+      return;
+    }
     const link = document.createElement('a');
     link.download = `Webchat-Drawing-${Date.now()}.png`;
     link.href = this._exportFlatCanvas().toDataURL('image/png');
@@ -219,7 +239,10 @@ const DrawController = {
   },
 
   async share() {
-    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) return;
+    if (!this.canvas || (this.myStrokes.length === 0 && this.peerStrokes.length === 0)) {
+      if (window.App && App.showToast) App.showToast('Draw something first');
+      return;
+    }
     const tempCanvas = this._exportFlatCanvas();
     tempCanvas.toBlob(async (blob) => {
       if (!blob) return;
@@ -231,7 +254,7 @@ const DrawController = {
           if (err && err.name !== 'AbortError') console.error('Share failed:', err);
         }
       } else {
-        App.showAlert('Native sharing is not supported on this browser. Use Download instead.', 'Unsupported');
+        App.showAlert('Native sharing is not supported on this browser. Use Save PNG instead.', 'Unsupported');
       }
     });
   },
@@ -255,14 +278,45 @@ const DrawController = {
   undo(isSelf) {
     if (isSelf) {
       if (this.myStrokes.length === 0) return;
-      this.myStrokes.pop();
+      const popped = this.myStrokes.pop();
+      this.redoStack.push(popped);
       if (this.onSendCommand) this.onSendCommand(Protocol.createDrawCommand(Protocol.TYPES.DRAW_UNDO));
+    }
+    this.render();
+  },
+
+  redo() {
+    if (this.redoStack.length === 0) return;
+    const stroke = this.redoStack.pop();
+    this.myStrokes.push(stroke);
+    if (this.onSendCommand && stroke.p && stroke.p.length > 0) {
+      this.onSendCommand(
+        JSON.stringify({
+          v: Protocol.VERSION,
+          type: Protocol.TYPES.DRAW_START,
+          id: stroke.id,
+          c: stroke.c,
+          w: stroke.w,
+          p: stroke.p[0]
+        })
+      );
+      for (let i = 1; i < stroke.p.length; i++) {
+        this.onSendCommand(
+          JSON.stringify({
+            v: Protocol.VERSION,
+            type: Protocol.TYPES.DRAW_PT,
+            id: stroke.id,
+            p: stroke.p[i]
+          })
+        );
+      }
     }
     this.render();
   },
 
   clearCanvasOnly(isSelf) {
     this.myStrokes = [];
+    this.redoStack = [];
     this.peerStrokes = [];
     this.render();
     if (isSelf && this.onSendCommand) {
@@ -272,6 +326,7 @@ const DrawController = {
 
   clear(isSelf) {
     this.myStrokes = [];
+    this.redoStack = [];
     this.peerStrokes = [];
     this.render();
     this.toggle(false);

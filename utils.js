@@ -20,6 +20,30 @@ const Utils = {
     return pin;
   },
 
+  // SHA-256 hex digest (with lightweight deterministic fallback if subtle crypto is unavailable)
+  sha256Hex: async (input) => {
+    const str = String(input || '');
+    if (window.crypto && window.crypto.subtle) {
+      try {
+        const data = new TextEncoder().encode(str);
+        const hashBuf = await window.crypto.subtle.digest('SHA-256', data);
+        return Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+      } catch (e) {}
+    }
+    // Fallback FNV-1a 64-bit-ish hex
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    return (
+      (h1 >>> 0).toString(16).padStart(8, '0') +
+      (h2 >>> 0).toString(16).padStart(8, '0')
+    );
+  },
+
   // Base64URL Encoding (Safe for URLs, handles UTF-8 & large payloads without stack overflow)
   encodeBase64Url: (str) => {
     const utf8Bytes = new TextEncoder().encode(str);
@@ -95,6 +119,65 @@ const Utils = {
     const mins = Math.floor(seconds / 60);
     const secs = Math.ceil(seconds % 60);
     return `${mins}m ${secs}s left`;
+  },
+
+  // Date & time formatting helpers for chat history
+  formatTime: (ts) => {
+    try {
+      return new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (e) {
+      return '';
+    }
+  },
+
+  formatDateDivider: (ts) => {
+    const d = new Date(ts || Date.now());
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const msgDayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((todayStart - msgDayStart) / 86400000);
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+  },
+
+  formatListTime: (ts) => {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const msgDayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((todayStart - msgDayStart) / 86400000);
+    if (diffDays === 0) return Utils.formatTime(ts);
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 7) return d.toLocaleDateString([], { weekday: 'short' });
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  },
+
+  getInitials: (name) => {
+    const clean = String(name || 'P').trim();
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return clean.slice(0, 2).toUpperCase();
+  },
+
+  getAvatarColor: (seed) => {
+    const palette = ['#2563eb', '#4f46e5', '#0d9488', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777'];
+    const str = String(seed || 'x');
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    return palette[Math.abs(hash) % palette.length];
+  },
+
+  detectDeviceName: () => {
+    const ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) return 'Android Phone';
+    if (/iPhone/i.test(ua)) return 'iPhone';
+    if (/iPad/i.test(ua)) return 'iPad';
+    if (/Windows/i.test(ua)) return 'Windows PC';
+    if (/Macintosh|Mac OS/i.test(ua)) return 'Mac';
+    if (/Linux/i.test(ua)) return 'Linux PC';
+    return 'Webchat Device';
   },
 
   // Sanitize filenames for File System Access API

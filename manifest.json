@@ -1,8 +1,10 @@
 {
+  "id": "./index.html",
   "name": "Webchat",
   "short_name": "Webchat",
   "description": "True P2P Serverless Chat & Fast File Transfer",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#09090b",
   "theme_color": "#2563eb",
@@ -13,5 +15,37 @@
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }
-  ]
+  ],
+  "file_handlers": [
+    {
+      "action": "./index.html?source=file_handler",
+      "name": "Quick Transfer",
+      "launch_type": "single-client",
+      "accept": {
+        "image/*": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".ico"],
+        "video/*": [".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"],
+        "audio/*": [".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"],
+        "application/pdf": [".pdf"],
+        "text/*": [".txt", ".csv", ".md", ".json", ".log", ".html", ".css", ".js"],
+        "application/zip": [".zip", ".rar", ".7z", ".tar", ".gz"],
+        "application/octet-stream": [".docx", ".xlsx", ".pptx", ".apk", ".bin"]
+      }
+    }
+  ],
+  "share_target": {
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "media",
+          "accept": ["*/*", "image/*", "video/*", "audio/*", "application/*", "text/*"]
+        }
+      ]
+    }
+  }
 }

@@ -18,18 +18,21 @@
   <div class="app-shell">
     <header class="app-header">
       <div class="header-content">
-        <div class="brand-group">
+        <div class="brand-group" id="header-brand-group">
           <div class="brand-row">
             <span class="brand-mark" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
             </span>
-            <h1 class="brand">Webchat</h1>
+            <h1 class="brand" id="header-brand-title">Webchat</h1>
+            <button id="btn-rename-live-peer" class="header-rename-btn hidden" type="button" title="Rename participant">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+            </button>
             <span id="header-conn-pill" class="conn-pill hidden">
               <span class="conn-dot"></span>
               <span id="header-conn-text">P2P</span>
             </span>
           </div>
-          <small class="brand-sub">by unskyit.com</small>
+          <small class="brand-sub" id="header-brand-sub">by unskyit.com</small>
         </div>
         <div id="header-actions" class="header-actions"></div>
       </div>
@@ -83,6 +86,53 @@
     </div>
   </div>
 
+  <!-- Rename Participant Modal -->
+  <div id="rename-modal-overlay" class="modal-overlay hidden">
+    <div class="custom-alert-box">
+      <h3>Rename Participant</h3>
+      <p style="margin-bottom: 12px;">Give this contact a familiar name (stored only on your device).</p>
+      <input type="text" id="rename-input" maxlength="48" placeholder="e.g. Work Laptop, Mom's Phone" style="margin-bottom: 14px;">
+      <div class="modal-btn-row">
+        <button id="rename-cancel" class="secondary" type="button">Cancel</button>
+        <button id="rename-save" class="btn-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Windows Quick Transfer Integration Modal -->
+  <div id="win-setup-overlay" class="modal-overlay hidden">
+    <div class="settings-card">
+      <div class="settings-header">
+        <h3>Windows &amp; Android Quick Transfer</h3>
+        <button id="btn-close-win-setup" class="icon-btn" type="button" title="Close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="settings-body">
+        <div class="setup-info-box">
+          <strong>Works Automatically Once Installed</strong>
+          <p>Install Webchat as an app (PWA). On <strong>Android</strong>, Webchat automatically appears in your native Share menu. On <strong>Windows</strong>, right-click any file → <em>Open with → Webchat</em> to launch with the file pre-loaded.</p>
+        </div>
+
+        <div class="setup-section">
+          <label class="setup-label">Top-Level Windows Right-Click Menu (Optional)</label>
+          <p class="setup-hint">Add a direct <strong>"Quick Transfer with Webchat"</strong> item to Windows File Explorer's right-click menu. Choose your browser and optionally paste your PWA App ID from <code>edge://apps</code> or <code>chrome://apps</code> (right-click Webchat → App info).</p>
+          <div class="setup-row">
+            <select id="win-browser-select">
+              <option value="edge">Microsoft Edge (PWA)</option>
+              <option value="chrome">Google Chrome (PWA)</option>
+            </select>
+          </div>
+          <input type="text" id="win-appid-input" placeholder="Optional PWA App ID (e.g. kjbdgfilnfhdoflbpgamdcdgpehopbep)" style="margin-top: 8px; margin-bottom: 12px; font-size: 13px;" autocomplete="off" spellcheck="false">
+          <div class="btn-row-2" style="margin-top: 0;">
+            <button id="btn-download-reg" class="btn-primary" type="button">Download .reg</button>
+            <button id="btn-download-unreg" class="secondary" type="button">Remove .reg</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Settings Overlay -->
   <div id="settings-overlay" class="modal-overlay hidden">
     <div class="settings-card">
@@ -128,6 +178,15 @@
           <span class="setting-badge" id="battery-icon">🔋</span>
         </div>
 
+        <!-- Device Name Row -->
+        <div class="setting-row setting-row-col">
+          <div class="setting-text">
+            <span>Your Device Name</span>
+            <small>Shown to peers in Recent Chats</small>
+          </div>
+          <input type="text" id="input-device-name" maxlength="40" placeholder="e.g. Windows PC" class="compact-input">
+        </div>
+
         <div class="setting-row">
           <div class="setting-text">
             <span>Dark Mode</span>
@@ -150,6 +209,14 @@
             <small id="mode-desc">Cloud OTP</small>
           </div>
           <label class="switch"><input type="checkbox" id="toggle-mode"><span class="slider"></span></label>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-text">
+            <span>Save Local History</span>
+            <small>Store recent chats &amp; contacts on device</small>
+          </div>
+          <label class="switch"><input type="checkbox" id="toggle-save-history"><span class="slider"></span></label>
         </div>
 
         <div class="setting-row">
@@ -179,7 +246,12 @@
           </div>
         </div>
 
-        <button id="btn-export-chat" class="secondary hidden" type="button" style="margin-top: 6px; margin-bottom: 10px;">
+        <button id="btn-win-setup" class="secondary" type="button" style="margin-top: 8px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>
+          Quick Transfer Setup (Windows / Android)
+        </button>
+
+        <button id="btn-export-chat" class="secondary hidden" type="button" style="margin-bottom: 10px;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><polyline points="9 15 12 18 15 15"></polyline></svg>
           Export Chat Transcript (.txt)
         </button>
@@ -202,30 +274,57 @@
         </div>
       </div>
 
-      <!-- Collapsible Drawing Toolbar -->
+      <!-- Redesigned Zero-Scroll Floating Drawing Toolbar -->
       <div id="draw-toolbar" class="hidden">
         <div id="draw-toolbar-content">
-          <div class="draw-tools-left">
-            <div class="color-picker">
-              <input type="color" id="draw-color-picker" value="#ef4444" class="color-picker-input" title="Ink Color">
+          <div class="draw-row draw-row-primary">
+            <div class="draw-palette">
+              <button type="button" class="draw-swatch active" data-color="#ef4444" style="--swatch:#ef4444;" title="Red" aria-label="Red"></button>
+              <button type="button" class="draw-swatch" data-color="#2563eb" style="--swatch:#2563eb;" title="Blue" aria-label="Blue"></button>
+              <button type="button" class="draw-swatch" data-color="#10b981" style="--swatch:#10b981;" title="Green" aria-label="Green"></button>
+              <button type="button" class="draw-swatch" data-color="#f59e0b" style="--swatch:#f59e0b;" title="Amber" aria-label="Amber"></button>
+              <label class="color-picker-wrap" title="Custom color">
+                <input type="color" id="draw-color-picker" value="#ef4444" class="color-picker-input">
+              </label>
             </div>
             <div class="brush-sizes" role="group" aria-label="Brush size">
-              <button type="button" class="brush-size-btn" data-size="2" title="Thin"><span style="width:5px;height:5px;"></span></button>
+              <button type="button" class="brush-size-btn" data-size="2" title="Fine"><span style="width:5px;height:5px;"></span></button>
               <button type="button" class="brush-size-btn active" data-size="4" title="Medium"><span style="width:8px;height:8px;"></span></button>
-              <button type="button" class="brush-size-btn" data-size="8" title="Thick"><span style="width:12px;height:12px;"></span></button>
+              <button type="button" class="brush-size-btn" data-size="9" title="Bold"><span style="width:12px;height:12px;"></span></button>
             </div>
           </div>
-          <div class="draw-actions">
-            <button id="btn-draw-undo" class="draw-icon-btn" type="button" title="Undo">↶</button>
-            <button id="btn-draw-wipe" class="draw-icon-btn" type="button" title="Clear canvas">⌫</button>
-            <button id="btn-draw-download" class="draw-icon-btn" type="button" title="Download PNG">⬇</button>
-            <button id="btn-draw-share" class="draw-icon-btn" type="button" title="Share">🔗</button>
-            <button id="btn-draw-send" class="draw-send-btn" type="button">Send</button>
-            <button id="btn-draw-close" class="draw-cancel-btn" type="button" title="Exit Drawing">✕</button>
+
+          <div class="draw-row draw-row-actions">
+            <div class="draw-util-group">
+              <button id="btn-draw-undo" class="draw-icon-btn" type="button" title="Undo" aria-label="Undo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>
+              </button>
+              <button id="btn-draw-redo" class="draw-icon-btn" type="button" title="Redo" aria-label="Redo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"></path><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"></path></svg>
+              </button>
+              <button id="btn-draw-wipe" class="draw-icon-btn" type="button" title="Clear canvas" aria-label="Clear canvas">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+              </button>
+              <button id="btn-draw-download" class="draw-icon-btn" type="button" title="Save PNG" aria-label="Save PNG">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              </button>
+              <button id="btn-draw-share" class="draw-icon-btn" type="button" title="Share PNG" aria-label="Share PNG">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+              </button>
+            </div>
+            <div class="draw-commit-group">
+              <button id="btn-draw-send" class="draw-send-btn" type="button" title="Send drawing to chat">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                Send
+              </button>
+              <button id="btn-draw-close" class="draw-cancel-btn" type="button" title="Exit drawing" aria-label="Exit drawing">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
           </div>
         </div>
-        <button id="btn-draw-collapse" type="button" title="Hide/Show Toolbar">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        <button id="btn-draw-collapse" type="button" title="Hide / Show Drawing Toolbar" aria-label="Hide or show toolbar">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
         </button>
       </div>
 
@@ -289,6 +388,7 @@
   <script src="./qrcode.min.js"></script>
   <script src="./html5-qrcode.min.js"></script>
   <script src="./utils.js"></script>
+  <script src="./storage.js"></script>
   <script src="./protocol.js"></script>
   <script src="./draw.js"></script>
   <script src="./filesystem.js"></script>

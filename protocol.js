@@ -6,6 +6,7 @@ const Protocol = {
   SIGNAL_EXPIRATION_MS: 5 * 60 * 1000,
 
   TYPES: {
+    HELLO: 'hello',
     CHAT: 'chat',
     GHOST: 'ghost',
     DRAW: 'draw_stroke',
@@ -29,22 +30,34 @@ const Protocol = {
     CANCEL_DISCONNECT: 'cancel_dc'
   },
 
-  createSignal: (type, sessionId, sdp) =>
-    JSON.stringify({ v: Protocol.VERSION, t: type, i: sessionId, ts: Date.now(), s: sdp }),
+  createSignal: (type, sessionId, sdp, fromId = null) => {
+    const payload = { v: Protocol.VERSION, t: type, i: sessionId, ts: Date.now(), s: sdp };
+    if (fromId) payload.f = fromId;
+    return JSON.stringify(payload);
+  },
 
-  validateSignal: (jsonStr, expectedType) => {
+  validateSignal: (jsonStr, expectedType, maxAgeMs = Protocol.SIGNAL_EXPIRATION_MS) => {
     try {
       if (!jsonStr) return null;
       const d = JSON.parse(jsonStr);
       return d.v === Protocol.VERSION &&
         d.t === expectedType &&
-        Date.now() - d.ts <= Protocol.SIGNAL_EXPIRATION_MS
+        Date.now() - d.ts <= maxAgeMs
         ? d
         : null;
     } catch (e) {
       return null;
     }
   },
+
+  createHello: (deviceId, name, pairKey = null) =>
+    JSON.stringify({
+      v: Protocol.VERSION,
+      type: Protocol.TYPES.HELLO,
+      deviceId: String(deviceId || '').slice(0, 64),
+      name: String(name || 'Peer').slice(0, 48),
+      pairKey: pairKey ? String(pairKey).slice(0, 128) : null
+    }),
 
   createChatMessage: (text, replyTo = null) =>
     JSON.stringify({

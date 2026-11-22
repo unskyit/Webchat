@@ -1,4 +1,4 @@
-// app.js - Controller, Event Routing, High-Speed File Receiver & UI Lifecycle
+// app.js - Controller, Event Routing, High-Speed File Receiver, Local History, Quick Connect & PWA Intake
 
 const APP_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbwsBuyfATYfSCgs3dP8CzVtTl1JCrNyibhOypH5lKyB7adpK6pBMUjk69WKruStFLbpwQ/exec';
@@ -112,7 +112,8 @@ const App = {
     qrChunks: 15,
     ghostTyping: false,
     sound: true,
-    autoDownload: true
+    autoDownload: true,
+    saveHistory: true
   },
   sessionTimer: null,
   sessionStartTime: 0,
@@ -122,11 +123,26 @@ const App = {
   activeIncomingFile: null,
   activeBatches: {},
   fileUiCache: {},
+  outgoingFileMeta: {},
   chatHistory: [],
   isScrolledUp: false,
   unreadCount: 0,
   initialJoinPin: null,
   receiptObserver: null,
+
+  // v15 State: Home Tabs, Local History, Peer Identity, Quick Connect & PWA Share Staging
+  idleTab: 'connect',
+  recentSelectMode: false,
+  selectedThreadIds: new Set(),
+  viewingHistoryId: null,
+  currentPeerId: null,
+  currentContact: null,
+  currentRoomPin: null,
+  activePeerTarget: null,
+  isOfferer: false,
+  proposedPairKey: null,
+  pendingQuickTransfer: { files: [], text: '' },
+  _pendingStagingUrls: [],
 
   saveSettings() {
     try {
@@ -150,11 +166,17 @@ const App = {
     setChecked('toggle-ghost', this.settings.ghostTyping);
     setChecked('toggle-mode', this.settings.useCloud);
     setChecked('toggle-autodownload', this.settings.autoDownload);
+    setChecked('toggle-save-history', this.settings.saveHistory);
 
     const qrSlider = document.getElementById('qr-slider');
     const qrVal = document.getElementById('qr-slider-val');
     if (qrSlider) qrSlider.value = String(this.settings.qrChunks);
     if (qrVal) qrVal.textContent = String(this.settings.qrChunks);
+
+    const devInput = document.getElementById('input-device-name');
+    if (devInput && typeof LocalStore !== 'undefined') {
+      devInput.value = LocalStore.getDeviceIdentity().deviceName;
+    }
 
     this.applyTheme();
 
@@ -168,6 +190,15 @@ const App = {
     if (meta) meta.setAttribute('content', this.settings.darkMode ? '#09090b' : '#f8fafc');
   },
 
+  _setHeaderBrand(title, sub, showRenameBtn = false) {
+    const tEl = document.getElementById('header-brand-title');
+    const sEl = document.getElementById('header-brand-sub');
+    const rBtn = document.getElementById('btn-rename-live-peer');
+    if (tEl) tEl.textContent = title || 'Webchat';
+    if (sEl) sEl.textContent = sub || 'by unskyit.com';
+    if (rBtn) rBtn.classList.toggle('hidden', !showRenameBtn);
+  },
+
   init() {
     this.loadSettings();
 
@@ -176,6 +207,7 @@ const App = {
       const pin = decodeURIComponent(window.location.hash.slice(6)).trim().toLowerCase();
       if (pin) {
         this.initialJoinPin = pin;
+        this.idleTab = 'connect';
         this.settings.useCloud = true;
         const modeToggle = document.getElementById('toggle-mode');
         if (modeToggle) modeToggle.checked = true;
@@ -197,8 +229,13 @@ const App = {
         App.showAlert("Please end the chat using the 'End Chat' button to safely disconnect.", 'Action Blocked');
         return;
       }
-      if (e.state && e.state.view) App.renderState(e.state.view, false);
-      else App.renderState('IDLE', false);
+      if (e.state && e.state.view === 'HISTORY' && e.state.threadId) {
+        App.openHistoryView(e.state.threadId, false);
+      } else if (e.state && e.state.view) {
+        App.renderState(e.state.view, false);
+      } else {
+        App.renderState('IDLE', false);
+      }
     });
 
     // Settings overlay controls
@@ -209,6 +246,16 @@ const App = {
     settingsOverlay.addEventListener('click', (e) => {
       if (e.target === settingsOverlay) closeSettings();
     });
+
+    const devNameInput = document.getElementById('input-device-name');
+    if (devNameInput) {
+      const saveDevName = () => {
+        const clean = LocalStore.setDeviceName(devNameInput.value);
+        devNameInput.value = clean;
+        App.showToast(`Device name set to "${clean}"`);
+      };
+      devNameInput.addEventListener('change', saveDevName);
+    }
 
     document.getElementById('toggle-theme').onchange = (e) => {
       App.settings.darkMode = e.target.checked;
@@ -227,11 +274,18 @@ const App = {
       App.settings.autoDownload = e.target.checked;
       App.saveSettings();
     };
+    const saveHistoryToggle = document.getElementById('toggle-save-history');
+    if (saveHistoryToggle) {
+      saveHistoryToggle.onchange = (e) => {
+        App.settings.saveHistory = e.target.checked;
+        App.saveSettings();
+      };
+    }
     document.getElementById('toggle-mode').onchange = (e) => {
       App.settings.useCloud = e.target.checked;
       App.saveSettings();
       document.getElementById('mode-desc').textContent = App.settings.useCloud ? 'Cloud OTP' : 'Manual / QR';
-      App.renderState('IDLE', true);
+      if (!connection) App.renderState('IDLE', true);
     };
 
     const qrSlider = document.getElementById('qr-slider');
@@ -257,6 +311,49 @@ const App = {
       btnExportChat.onclick = () => App.exportChatTranscript();
     }
 
+    // Windows / Android Quick Transfer Setup Modal
+    const winOverlay = document.getElementById('win-setup-overlay');
+    const btnWinSetup = document.getElementById('btn-win-setup');
+    const btnCloseWin = document.getElementById('btn-close-win-setup');
+    if (btnWinSetup && winOverlay) {
+      btnWinSetup.onclick = () => {
+        closeSettings();
+        winOverlay.classList.remove('hidden');
+      };
+    }
+    if (btnCloseWin && winOverlay) {
+      btnCloseWin.onclick = () => winOverlay.classList.add('hidden');
+      winOverlay.addEventListener('click', (e) => {
+        if (e.target === winOverlay) winOverlay.classList.add('hidden');
+      });
+    }
+    const btnDownloadReg = document.getElementById('btn-download-reg');
+    if (btnDownloadReg) btnDownloadReg.onclick = () => App.downloadWindowsRegFile(false);
+    const btnDownloadUnreg = document.getElementById('btn-download-unreg');
+    if (btnDownloadUnreg) btnDownloadUnreg.onclick = () => App.downloadWindowsRegFile(true);
+
+    // Live header rename button
+    const btnRenameLive = document.getElementById('btn-rename-live-peer');
+    if (btnRenameLive) {
+      btnRenameLive.onclick = () => {
+        if (!App.currentPeerId) return;
+        const currentName = App.currentContact ? LocalStore.getDisplayName(App.currentContact) : 'Peer';
+        App.openRenameModal(App.currentPeerId, currentName, (updated) => {
+          App.currentContact = updated;
+          App._setHeaderBrand(LocalStore.getDisplayName(updated), 'Direct P2P Session', true);
+        });
+      };
+    }
+
+    // Rename modal controls
+    const renameOverlay = document.getElementById('rename-modal-overlay');
+    if (renameOverlay) {
+      renameOverlay.addEventListener('click', (e) => {
+        if (e.target === renameOverlay) renameOverlay.classList.add('hidden');
+      });
+      document.getElementById('rename-cancel').onclick = () => renameOverlay.classList.add('hidden');
+    }
+
     // Lightbox controls
     const lightbox = document.getElementById('lightbox-overlay');
     const closeLightbox = () => lightbox.classList.add('hidden');
@@ -270,13 +367,15 @@ const App = {
       if (e.key === 'Escape') {
         closeSettings();
         closeLightbox();
+        if (winOverlay) winOverlay.classList.add('hidden');
+        if (renameOverlay) renameOverlay.classList.add('hidden');
         document.getElementById('context-menu').classList.add('hidden');
         const dm = document.getElementById('dice-menu');
         if (dm) dm.classList.remove('active');
       }
     });
 
-    // Single global click handler for closing popups (prevents listener leak)
+    // Single global click handler for closing popups
     document.addEventListener('click', (e) => {
       const ctxMenu = document.getElementById('context-menu');
       if (ctxMenu && !ctxMenu.classList.contains('hidden') && !ctxMenu.contains(e.target)) {
@@ -326,8 +425,229 @@ const App = {
       { once: true }
     );
 
+    // Initialize PWA File Handling API (Windows File Explorer right-click / Open With)
+    this._initLaunchQueue();
+
+    // Check Android Web Share Target inbox (?shared=1)
+    this._checkAndroidShareInbox();
+
     App.renderState('IDLE', true);
   },
+
+  // =========================================================================
+  // Windows File Handler (launchQueue) + Android Share Target Intake
+  // =========================================================================
+
+  _initLaunchQueue() {
+    if ('launchQueue' in window && window.launchQueue && typeof window.launchQueue.setConsumer === 'function') {
+      window.launchQueue.setConsumer(async (launchParams) => {
+        if (!launchParams || !launchParams.files || !launchParams.files.length) return;
+        const files = [];
+        for (const handle of launchParams.files) {
+          try {
+            const file = await handle.getFile();
+            if (file) files.push(file);
+          } catch (e) {
+            console.warn('Could not read launched file handle:', e);
+          }
+        }
+        if (files.length) {
+          App.handleIncomingQuickTransfer(files, '');
+        }
+      });
+    }
+  },
+
+  async _checkAndroidShareInbox() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('shared') === '1' || params.get('source') === 'file_handler') {
+        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        history.replaceState(history.state, '', cleanUrl);
+      }
+      const payload = await LocalStore.popShareInbox();
+      if (!payload) return;
+
+      const files = (payload.files || []).map((f) => {
+        try {
+          return new File([f.buffer], f.name, {
+            type: f.type || 'application/octet-stream',
+            lastModified: f.lastModified || Date.now()
+          });
+        } catch (e) {
+          return null;
+        }
+      }).filter(Boolean);
+
+      const textParts = [payload.title, payload.text, payload.url].filter(Boolean);
+      const uniqueText = Array.from(new Set(textParts)).join('\n').trim();
+
+      if (files.length || uniqueText) {
+        App.handleIncomingQuickTransfer(files, uniqueText);
+      }
+    } catch (e) {
+      console.warn('Share inbox check failed:', e);
+    }
+  },
+
+  handleIncomingQuickTransfer(files = [], text = '') {
+    const fileArr = Array.from(files || []).filter(Boolean);
+    const cleanText = String(text || '').trim();
+    if (!fileArr.length && !cleanText) return;
+
+    // If already connected in an active P2P session, transfer immediately!
+    if (connection && connection.dc && connection.dc.readyState === 'open') {
+      if (fileArr.length) {
+        App._queueSelectedFiles(fileArr);
+        App.showToast(`Quick Transfer: sending ${fileArr.length} file${fileArr.length > 1 ? 's' : ''}`);
+      }
+      if (cleanText) {
+        const input = document.getElementById('chat-input');
+        if (input) {
+          input.value = input.value ? `${input.value}\n${cleanText}` : cleanText;
+          input.dispatchEvent(new Event('input'));
+          input.focus();
+          App.showToast('Shared text loaded into chat box');
+        }
+      }
+      return;
+    }
+
+    // Otherwise stage in Quick Transfer tray until connected
+    if (fileArr.length) {
+      App.pendingQuickTransfer.files = App.pendingQuickTransfer.files.concat(fileArr);
+    }
+    if (cleanText) {
+      App.pendingQuickTransfer.text = App.pendingQuickTransfer.text
+        ? `${App.pendingQuickTransfer.text}\n${cleanText}`
+        : cleanText;
+    }
+    App.showToast(
+      fileArr.length
+        ? `${fileArr.length} file${fileArr.length > 1 ? 's' : ''} ready for Quick Transfer`
+        : 'Shared text ready for Quick Transfer'
+    );
+    App._renderStagingTrayInDom();
+  },
+
+  clearPendingQuickTransfer() {
+    App.pendingQuickTransfer = { files: [], text: '' };
+    App._pendingStagingUrls.forEach((u) => {
+      try { URL.revokeObjectURL(u); } catch (e) {}
+    });
+    App._pendingStagingUrls = [];
+    const existing = document.getElementById('quick-transfer-tray');
+    if (existing) existing.remove();
+  },
+
+  _buildStagingTrayElement() {
+    const { files, text } = App.pendingQuickTransfer;
+    if (!files.length && !text) return null;
+
+    App._pendingStagingUrls.forEach((u) => {
+      try { URL.revokeObjectURL(u); } catch (e) {}
+    });
+    App._pendingStagingUrls = [];
+
+    const tray = Utils.createElement('div', '', 'staging-tray');
+    tray.id = 'quick-transfer-tray';
+
+    let thumbEl;
+    const firstImg = files.find((f) => f.type && f.type.startsWith('image/'));
+    if (firstImg) {
+      thumbEl = document.createElement('img');
+      thumbEl.className = 'staging-thumb';
+      const url = URL.createObjectURL(firstImg);
+      App._pendingStagingUrls.push(url);
+      thumbEl.src = url;
+      thumbEl.alt = firstImg.name;
+    } else {
+      thumbEl = Utils.createElement('div', files.length ? '📎' : '📝', 'staging-thumb');
+    }
+
+    const totalSize = files.reduce((sum, f) => sum + (f.size || 0), 0);
+    const titleStr = files.length
+      ? files.length === 1
+        ? files[0].name
+        : `${files.length} files queued (${Utils.formatBytes(totalSize)})`
+      : text.slice(0, 60);
+    const subStr = files.length
+      ? `Quick Transfer ready · ${Utils.formatBytes(totalSize)} · Auto-sends on connect`
+      : 'Shared text ready · Loads automatically on connect';
+
+    const info = Utils.createElement('div', '', 'staging-info');
+    const strong = Utils.createElement('strong', titleStr);
+    const small = Utils.createElement('small', subStr);
+    info.appendChild(strong);
+    info.appendChild(small);
+
+    const clearBtn = Utils.createElement('button', '✕', 'staging-clear-btn');
+    clearBtn.type = 'button';
+    clearBtn.title = 'Clear queued transfer';
+    clearBtn.onclick = () => App.clearPendingQuickTransfer();
+
+    tray.appendChild(thumbEl);
+    tray.appendChild(info);
+    tray.appendChild(clearBtn);
+    return tray;
+  },
+
+  _renderStagingTrayInDom() {
+    const existing = document.getElementById('quick-transfer-tray');
+    if (existing) existing.remove();
+    const homeView = App.container.querySelector('.home-view');
+    if (!homeView) return;
+    const tray = App._buildStagingTrayElement();
+    if (tray) homeView.insertBefore(tray, homeView.firstChild);
+  },
+
+  downloadWindowsRegFile(isUninstall = false) {
+    let content = '';
+    let filename = '';
+    if (isUninstall) {
+      filename = 'Webchat-Quick-Transfer-Remove.reg';
+      content = [
+        'Windows Registry Editor Version 5.00',
+        '',
+        '[-HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\WebchatQuickTransfer]',
+        ''
+      ].join('\r\n');
+    } else {
+      const browser = document.getElementById('win-browser-select')?.value || 'edge';
+      const appId = (document.getElementById('win-appid-input')?.value || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      const exePath =
+        browser === 'chrome'
+          ? 'C:\\\\Program Files\\\\Google\\\\Chrome\\\\Application\\\\chrome.exe'
+          : 'C:\\\\Program Files (x86)\\\\Microsoft\\\\Edge\\\\Application\\\\msedge.exe';
+      const appUrl = `${window.location.origin}${window.location.pathname}`;
+      const cmdLine = appId
+        ? `\\"${exePath}\\" --app-id=${appId} \\"%1\\"`
+        : `\\"${exePath}\\" --app=\\"${appUrl}?source=file_handler\\" \\"%1\\"`;
+
+      filename = 'Webchat-Quick-Transfer-Install.reg';
+      content = [
+        'Windows Registry Editor Version 5.00',
+        '',
+        '[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\WebchatQuickTransfer]',
+        '@="Quick Transfer with Webchat"',
+        `"Icon"="${exePath},0"`,
+        '',
+        '[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\WebchatQuickTransfer\\command]',
+        `@="${cmdLine}"`,
+        ''
+      ].join('\r\n');
+    }
+
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    App._triggerDownload(url, filename);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    App.showToast(`Downloaded ${filename}`);
+  },
+
+  // =========================================================================
+  // Modals, Alerts, Toasts & Rename Dialog
+  // =========================================================================
 
   _renderDataCounter(usage) {
     const el = document.getElementById('data-counter');
@@ -363,6 +683,37 @@ const App = {
       document.body.removeChild(a);
     };
     overlay.classList.remove('hidden');
+  },
+
+  openRenameModal(threadId, currentName, onSaved) {
+    const overlay = document.getElementById('rename-modal-overlay');
+    const input = document.getElementById('rename-input');
+    const saveBtn = document.getElementById('rename-save');
+    if (!overlay || !input || !saveBtn) return;
+
+    input.value = currentName || '';
+    overlay.classList.remove('hidden');
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 40);
+
+    const commit = async () => {
+      const updated = await LocalStore.renameContact(threadId, input.value);
+      overlay.classList.add('hidden');
+      if (updated) {
+        App.showToast(`Renamed to "${LocalStore.getDisplayName(updated)}"`);
+        if (onSaved) onSaved(updated);
+      }
+    };
+
+    saveBtn.onclick = commit;
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit();
+      }
+    };
   },
 
   setReconnectingBanner(visible) {
@@ -431,6 +782,10 @@ const App = {
     }
   },
 
+  // =========================================================================
+  // App View State Machine
+  // =========================================================================
+
   renderState(state, pushHistory = true) {
     if (pushHistory) history.pushState({ view: state }, '', `#${state}`);
     App.container.innerHTML = '';
@@ -452,11 +807,19 @@ const App = {
       KeepAlive.stop();
       if (connPill) connPill.classList.add('hidden');
       if (exportBtn) exportBtn.classList.add('hidden');
+      App._setHeaderBrand('Webchat', 'by unskyit.com', false);
+
       App.activeIncomingFile = null;
       App.activeBatches = {};
       App.fileUiCache = {};
+      App.outgoingFileMeta = {};
       App.chatHistory = [];
       App.lastMetrics = { rxBytes: 0, txBytes: 0 };
+      App.viewingHistoryId = null;
+      App.currentPeerId = null;
+      App.currentContact = null;
+      App.activePeerTarget = null;
+      App.proposedPairKey = null;
 
       headerActions.innerHTML = `
         <button id="btn-settings-head" class="icon-btn" type="button" title="Settings">
@@ -473,6 +836,11 @@ const App = {
         if (txt) txt.textContent = 'P2P';
       }
       if (exportBtn) exportBtn.classList.remove('hidden');
+
+      const initialTitle = App.activePeerTarget
+        ? LocalStore.getDisplayName(App.activePeerTarget)
+        : 'Webchat';
+      App._setHeaderBrand(initialTitle, 'Direct P2P Session', Boolean(App.activePeerTarget));
 
       headerActions.innerHTML = `<button id="btn-end-head" class="btn-danger btn-sm-inline" type="button">End Chat</button>`;
 
@@ -509,10 +877,69 @@ const App = {
     if (el) el.textContent = txt;
   },
 
-  buildIdleView() {
-    const view = Utils.createElement('div', '', 'view idle-view');
-    const card = Utils.createElement('div', '', 'card');
+  // =========================================================================
+  // Home View: Connect Tab + WhatsApp-Style Recent Chats Tab
+  // =========================================================================
 
+  async buildIdleView() {
+    const view = Utils.createElement('div', '', 'view home-view');
+
+    // Allow dropping files directly onto the Home screen to stage them for Quick Transfer
+    view.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
+    });
+    view.addEventListener('drop', (e) => {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        e.preventDefault();
+        App.handleIncomingQuickTransfer(e.dataTransfer.files, '');
+      }
+    });
+
+    // Pending Quick Transfer Tray (from Windows right-click, Android Share, or Home drop)
+    const tray = App._buildStagingTrayElement();
+    if (tray) view.appendChild(tray);
+
+    // Compact 2-Tab Switcher
+    const contacts = await LocalStore.getContacts();
+    const tabs = Utils.createElement('div', '', 'home-tabs');
+    tabs.innerHTML = `
+      <button type="button" id="tab-btn-connect" class="home-tab-btn ${App.idleTab === 'connect' ? 'active' : ''}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+        Connect
+      </button>
+      <button type="button" id="tab-btn-recent" class="home-tab-btn ${App.idleTab === 'recent' ? 'active' : ''}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        Recent
+        ${contacts.length ? `<span class="tab-count-badge">${contacts.length}</span>` : ''}
+      </button>
+    `;
+
+    const body = Utils.createElement('div', '', 'home-tab-body');
+    view.appendChild(tabs);
+    view.appendChild(body);
+    App.container.innerHTML = '';
+    App.container.appendChild(view);
+
+    tabs.querySelector('#tab-btn-connect').onclick = () => {
+      App.idleTab = 'connect';
+      App.recentSelectMode = false;
+      App.selectedThreadIds.clear();
+      App.buildIdleView();
+    };
+    tabs.querySelector('#tab-btn-recent').onclick = () => {
+      App.idleTab = 'recent';
+      App.buildIdleView();
+    };
+
+    if (App.idleTab === 'recent') {
+      App._renderRecentPanel(body, contacts);
+    } else {
+      App._renderConnectCard(body);
+    }
+  },
+
+  _renderConnectCard(container) {
+    const card = Utils.createElement('div', '', 'card');
     const modeLabel = App.settings.useCloud ? 'Cloud OTP Mode' : 'Offline QR Mode';
     card.innerHTML = `
       <div class="mode-chip-bar">${modeLabel}</div>
@@ -599,9 +1026,550 @@ const App = {
       card.appendChild(btnJoin);
     }
 
-    view.appendChild(card);
-    App.container.appendChild(view);
+    container.appendChild(card);
   },
+
+  _renderRecentPanel(container, contacts) {
+    const panel = Utils.createElement('div', '', 'recent-panel');
+
+    const toolbar = Utils.createElement('div', '', 'recent-toolbar');
+    const titleSpan = Utils.createElement(
+      'span',
+      App.recentSelectMode ? `${App.selectedThreadIds.size} Selected` : 'Local Chat History',
+      'recent-toolbar-title'
+    );
+    const actions = Utils.createElement('div', '', 'recent-toolbar-actions');
+
+    if (contacts.length > 0) {
+      if (App.recentSelectMode) {
+        const delSelBtn = Utils.createElement(
+          'button',
+          `Delete (${App.selectedThreadIds.size})`,
+          'mini-ghost-btn'
+        );
+        delSelBtn.type = 'button';
+        delSelBtn.style.color = 'var(--danger)';
+        delSelBtn.style.borderColor = 'var(--danger)';
+        delSelBtn.onclick = () => {
+          const ids = Array.from(App.selectedThreadIds);
+          if (!ids.length) {
+            App.showToast('Select at least one chat');
+            return;
+          }
+          App.showConfirm(
+            'Delete Selected Chats?',
+            `Permanently remove ${ids.length} selected chat${ids.length > 1 ? 's' : ''} from this device?`,
+            async () => {
+              await LocalStore.deleteThreads(ids);
+              App.selectedThreadIds.clear();
+              App.recentSelectMode = false;
+              App.showToast('Selected history cleared');
+              App.buildIdleView();
+            }
+          );
+        };
+
+        const cancelSelBtn = Utils.createElement('button', 'Cancel', 'mini-ghost-btn');
+        cancelSelBtn.type = 'button';
+        cancelSelBtn.onclick = () => {
+          App.recentSelectMode = false;
+          App.selectedThreadIds.clear();
+          App.buildIdleView();
+        };
+
+        actions.appendChild(delSelBtn);
+        actions.appendChild(cancelSelBtn);
+      } else {
+        const selectBtn = Utils.createElement('button', 'Select', 'mini-ghost-btn');
+        selectBtn.type = 'button';
+        selectBtn.onclick = () => {
+          App.recentSelectMode = true;
+          App.selectedThreadIds.clear();
+          App.buildIdleView();
+        };
+
+        const clearAllBtn = Utils.createElement('button', 'Clear All', 'mini-ghost-btn');
+        clearAllBtn.type = 'button';
+        clearAllBtn.onclick = () => {
+          App.showConfirm(
+            'Clear All Local History?',
+            'This removes all saved recent participants and past messages stored on this device.',
+            async () => {
+              await LocalStore.clearAllHistory();
+              App.showToast('All local history cleared');
+              App.buildIdleView();
+            }
+          );
+        };
+
+        actions.appendChild(selectBtn);
+        actions.appendChild(clearAllBtn);
+      }
+    }
+
+    toolbar.appendChild(titleSpan);
+    toolbar.appendChild(actions);
+    panel.appendChild(toolbar);
+
+    const listEl = Utils.createElement('div', '', 'recent-list');
+
+    if (!contacts.length) {
+      listEl.innerHTML = `
+        <div class="recent-empty">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+          <strong>No Recent Chats Yet</strong>
+          <p>Connect with someone once and they'll appear here for 1-tap serverless Quick Connect and offline message history.</p>
+        </div>
+      `;
+    } else {
+      contacts.forEach((contact) => {
+        const displayName = LocalStore.getDisplayName(contact);
+        const isSelected = App.selectedThreadIds.has(contact.id);
+
+        const row = Utils.createElement('div', '', `recent-item ${isSelected ? 'selected' : ''}`);
+
+        if (App.recentSelectMode) {
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'recent-checkbox';
+          cb.checked = isSelected;
+          cb.onclick = (ev) => {
+            ev.stopPropagation();
+            if (cb.checked) App.selectedThreadIds.add(contact.id);
+            else App.selectedThreadIds.delete(contact.id);
+            App.buildIdleView();
+          };
+          row.appendChild(cb);
+        }
+
+        const avatar = Utils.createElement('div', Utils.getInitials(displayName), 'avatar-circle');
+        avatar.style.background = contact.avatarColor || Utils.getAvatarColor(contact.id);
+        row.appendChild(avatar);
+
+        const main = Utils.createElement('div', '', 'recent-main');
+        const topRow = Utils.createElement('div', '', 'recent-top-row');
+        const nameEl = Utils.createElement('span', displayName, 'recent-name');
+        const timeEl = Utils.createElement('span', Utils.formatListTime(contact.lastActivity), 'recent-time');
+        topRow.appendChild(nameEl);
+        topRow.appendChild(timeEl);
+
+        const subRow = Utils.createElement('div', '', 'recent-sub-row');
+        const prevEl = Utils.createElement(
+          'span',
+          contact.lastMessagePreview || 'Tap to view history',
+          'recent-preview'
+        );
+        subRow.appendChild(prevEl);
+        main.appendChild(topRow);
+        main.appendChild(subRow);
+        row.appendChild(main);
+
+        if (!App.recentSelectMode) {
+          const rowBtns = Utils.createElement('div', '', 'recent-row-btns');
+
+          const btnRename = Utils.createElement('button', '', 'recent-mini-btn');
+          btnRename.type = 'button';
+          btnRename.title = 'Rename participant';
+          btnRename.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+          btnRename.onclick = (ev) => {
+            ev.stopPropagation();
+            App.openRenameModal(contact.id, displayName, () => App.buildIdleView());
+          };
+
+          const btnQuick = Utils.createElement('button', '', 'recent-mini-btn quick-bolt');
+          btnQuick.type = 'button';
+          btnQuick.title = 'Quick Connect (Serverless)';
+          btnQuick.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>`;
+          btnQuick.onclick = (ev) => {
+            ev.stopPropagation();
+            App.quickConnectContact(contact);
+          };
+
+          rowBtns.appendChild(btnRename);
+          rowBtns.appendChild(btnQuick);
+          row.appendChild(rowBtns);
+        }
+
+        row.onclick = () => {
+          if (App.recentSelectMode) {
+            if (App.selectedThreadIds.has(contact.id)) App.selectedThreadIds.delete(contact.id);
+            else App.selectedThreadIds.add(contact.id);
+            App.buildIdleView();
+          } else {
+            App.openHistoryView(contact.id, true);
+          }
+        };
+
+        listEl.appendChild(row);
+      });
+    }
+
+    panel.appendChild(listEl);
+    container.appendChild(panel);
+  },
+
+  // =========================================================================
+  // Distinct Archived Chat History View (Date Dividers, Timestamps, Clear Selected)
+  // =========================================================================
+
+  async openHistoryView(threadId, pushHistory = true) {
+    const contact = await LocalStore.getContact(threadId);
+    if (!contact) {
+      App.renderState('IDLE', false);
+      return;
+    }
+    const messages = await LocalStore.getMessages(threadId);
+    App.viewingHistoryId = threadId;
+    if (pushHistory) history.pushState({ view: 'HISTORY', threadId }, '', `#HISTORY`);
+
+    App.container.innerHTML = '';
+    const displayName = LocalStore.getDisplayName(contact);
+
+    const view = Utils.createElement('div', '', 'view history-view history-mode');
+
+    // Archive Sub-Header
+    const subbar = Utils.createElement('div', '', 'history-subbar');
+    subbar.innerHTML = `
+      <div class="history-peer-left">
+        <button id="btn-history-back" class="history-back-btn" type="button" title="Back to Recent">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </button>
+        <div class="avatar-circle sm" style="background:${Utils.escapeHtml(contact.avatarColor || Utils.getAvatarColor(contact.id))}">${Utils.escapeHtml(Utils.getInitials(displayName))}</div>
+        <div class="history-peer-meta">
+          <div class="history-peer-name-row">
+            <span class="history-peer-name" id="hist-peer-title">${Utils.escapeHtml(displayName)}</span>
+            <button id="btn-hist-rename" class="header-rename-btn" type="button" title="Rename participant">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+            </button>
+          </div>
+          <span class="history-badge">Saved Locally · ${messages.length} item${messages.length === 1 ? '' : 's'}</span>
+        </div>
+      </div>
+    `;
+
+    // Archived Messages Log
+    const log = Utils.createElement('div', '', 'history-log');
+    if (!messages.length) {
+      log.innerHTML = `
+        <div class="chat-empty-hint">
+          <strong>No Saved Messages</strong>
+          Tap Quick Connect below to start a live P2P session with ${Utils.escapeHtml(displayName)}.
+        </div>
+      `;
+    } else {
+      let lastDateLabel = '';
+      messages.forEach((m) => {
+        const dateLabel = Utils.formatDateDivider(m.ts);
+        if (dateLabel !== lastDateLabel) {
+          lastDateLabel = dateLabel;
+          log.appendChild(Utils.createElement('div', dateLabel, 'date-divider'));
+        }
+
+        const isSelf = m.sender === 'self';
+        const wrap = Utils.createElement('div', '', `msg-wrap ${isSelf ? 'self' : 'peer'}`);
+
+        if (m.kind === 'file') {
+          const bubble = Utils.createElement('div', '', 'msg-bubble file-bubble history-file-card');
+          if (m.thumbDataUrl) {
+            const img = document.createElement('img');
+            img.src = m.thumbDataUrl;
+            img.className = 'history-file-thumb';
+            img.alt = m.fileName || 'Image';
+            img.onclick = () => App.openLightbox(m.thumbDataUrl, m.fileName || 'Webchat-Image.jpg');
+            bubble.appendChild(img);
+          }
+          const metaRow = Utils.createElement('div', '', 'history-file-meta');
+          metaRow.innerHTML = `
+            <span>📎</span>
+            <strong class="file-name" title="${Utils.escapeHtml(m.fileName)}">${Utils.escapeHtml(m.fileName || 'File')}</strong>
+            <span class="mono" style="font-size:0.72rem; color:var(--text-sub); flex-shrink:0;">${Utils.formatBytes(m.fileSize)}</span>
+          `;
+          bubble.appendChild(metaRow);
+          wrap.appendChild(bubble);
+        } else if (m.kind === 'drawing') {
+          const bubble = Utils.createElement('div', '', 'msg-bubble');
+          bubble.style.cssText = 'padding: 4px; background: transparent; border: none; box-shadow: none;';
+          if (m.thumbDataUrl) {
+            const img = document.createElement('img');
+            img.src = m.thumbDataUrl;
+            img.className = 'media-preview canvas-snapshot';
+            img.alt = 'Saved drawing';
+            img.onclick = () => App.openLightbox(m.thumbDataUrl, `Webchat-Drawing-${m.ts}.jpg`);
+            bubble.appendChild(img);
+          } else {
+            bubble.textContent = '🎨 Shared Drawing';
+          }
+          wrap.appendChild(bubble);
+        } else {
+          const bubble = Utils.createElement('div', '', 'msg-bubble');
+          let inner = '';
+          if (m.reply && m.reply.text) {
+            inner += `<div class="msg-quote">${Utils.escapeHtml(m.reply.text)}</div>`;
+          }
+          inner += Utils.linkifySafe(m.text || '');
+          bubble.innerHTML = inner;
+          bubble.title = 'Tap to copy';
+          bubble.onclick = (ev) => {
+            if (ev.target.tagName === 'A') return;
+            navigator.clipboard?.writeText(m.text || '').then(() => App.showToast('Copied from history'));
+          };
+          wrap.appendChild(bubble);
+        }
+
+        const timeLabel = `${Utils.formatDateDivider(m.ts)}, ${Utils.formatTime(m.ts)}`;
+        wrap.appendChild(Utils.createElement('div', timeLabel, 'msg-meta'));
+        log.appendChild(wrap);
+      });
+    }
+
+    // Archive Footer Bar
+    const footer = Utils.createElement('div', '', 'history-footer');
+    footer.innerHTML = `
+      <button id="btn-hist-quick-connect" class="btn-primary btn-quick-connect-main" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+        Quick Connect
+      </button>
+      <button id="btn-hist-export" class="secondary btn-hist-icon" type="button" title="Export History (.txt)">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+      </button>
+      <button id="btn-hist-clear" class="btn-danger btn-hist-icon" type="button" title="Clear This Chat History">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg>
+      </button>
+    `;
+
+    view.appendChild(subbar);
+    view.appendChild(log);
+    view.appendChild(footer);
+    App.container.appendChild(view);
+
+    requestAnimationFrame(() => {
+      log.scrollTop = log.scrollHeight;
+    });
+
+    subbar.querySelector('#btn-history-back').onclick = () => {
+      App.idleTab = 'recent';
+      App.renderState('IDLE', true);
+    };
+    subbar.querySelector('#btn-hist-rename').onclick = () => {
+      App.openRenameModal(contact.id, LocalStore.getDisplayName(contact), (updated) => {
+        contact.customName = updated.customName;
+        const t = document.getElementById('hist-peer-title');
+        if (t) t.textContent = LocalStore.getDisplayName(updated);
+      });
+    };
+    footer.querySelector('#btn-hist-quick-connect').onclick = () => App.quickConnectContact(contact);
+    footer.querySelector('#btn-hist-export').onclick = () => {
+      if (!messages.length) {
+        App.showToast('No messages to export');
+        return;
+      }
+      const lines = messages.map((m) => {
+        const dt = new Date(m.ts).toLocaleString();
+        const who = m.sender === 'self' ? 'You' : LocalStore.getDisplayName(contact);
+        const body = m.kind === 'file' ? `[File: ${m.fileName} (${Utils.formatBytes(m.fileSize)})]` : m.kind === 'drawing' ? '[Drawing]' : m.text;
+        return `[${dt}] ${who}: ${body}`;
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      App._triggerDownload(url, `Webchat-${Utils.sanitizeFilename(displayName)}.txt`);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      App.showToast('History exported');
+    };
+    footer.querySelector('#btn-hist-clear').onclick = () => {
+      App.showConfirm(
+        `Clear chat with ${displayName}?`,
+        'Choose Confirm to delete all saved messages with this participant from your device.',
+        async () => {
+          await LocalStore.clearMessagesForThread(contact.id);
+          App.showToast('Chat history cleared');
+          App.openHistoryView(contact.id, false);
+        }
+      );
+    };
+  },
+
+  // =========================================================================
+  // Serverless Quick Reconnect (Zero Custom Server, Glare-Free Auto-Role)
+  // =========================================================================
+
+  async quickConnectContact(contact) {
+    if (!contact) return;
+    const displayName = LocalStore.getDisplayName(contact);
+    App.activePeerTarget = contact;
+
+    // Offline QR fallback if user is in Offline mode or has no shared pairKey yet
+    if (!App.settings.useCloud || !contact.pairKey) {
+      const card = Utils.createElement('div', '', 'card');
+      card.innerHTML = `
+        <div class="mode-chip-bar">Quick Reconnect · Offline</div>
+        <h2 class="card-title">${Utils.escapeHtml(displayName)}</h2>
+        <p class="card-sub">${
+          !contact.pairKey
+            ? 'Reconnect once to pair a private Quick Connect key for instant 1-tap joining next time.'
+            : 'Offline QR mode is active. One person creates, the other scans.'
+        }</p>
+      `;
+      const btnHost = Utils.createElement('button', 'Create Offline QR', 'btn-primary');
+      btnHost.type = 'button';
+      btnHost.onclick = () => App.hostManualRoom();
+
+      const btnJoin = Utils.createElement('button', 'Scan Peer QR', 'secondary');
+      btnJoin.type = 'button';
+      btnJoin.onclick = () =>
+        App.renderScannerUI('offer', (decoded) => {
+          const sig = Protocol.validateSignal(Utils.decodeBase64Url(decoded), 'offer');
+          if (sig) App.handleManualJoin(sig);
+          else {
+            App.showAlert('Invalid or expired Offer Code.', 'Scan Failed');
+            App.renderState('IDLE');
+          }
+        });
+
+      const btnBack = Utils.createElement('button', 'Cancel', 'secondary');
+      btnBack.type = 'button';
+      btnBack.style.marginBottom = '0';
+      btnBack.onclick = () => App.renderState('IDLE');
+
+      card.appendChild(btnHost);
+      card.appendChild(btnJoin);
+      card.appendChild(btnBack);
+      App.container.innerHTML = '<div class="view idle-view"></div>';
+      App.container.firstChild.appendChild(card);
+      return;
+    }
+
+    const me = LocalStore.getDeviceIdentity();
+    const roomId = await LocalStore.deriveQuickRoomId(contact.pairKey);
+    App.currentRoomPin = roomId;
+
+    const card = Utils.createElement('div', '', 'card');
+    card.innerHTML = `
+      <div class="mode-chip-bar">⚡ Serverless Quick Connect</div>
+      <div style="display:flex; justify-content:center; margin-bottom:10px;">
+        <div class="avatar-circle" style="width:54px;height:54px;font-size:1.1rem;background:${Utils.escapeHtml(contact.avatarColor || Utils.getAvatarColor(contact.id))}">${Utils.escapeHtml(Utils.getInitials(displayName))}</div>
+      </div>
+      <h2 class="card-title">${Utils.escapeHtml(displayName)}</h2>
+      ${animHTML}
+      <p id="loading-status" class="card-sub" style="margin-bottom: 16px;">Looking for ${Utils.escapeHtml(displayName)}...</p>
+      <button id="btn-qc-cancel" class="btn-danger" type="button" style="margin-bottom: 0;">Cancel</button>
+    `;
+
+    App.container.innerHTML = '<div class="view idle-view"></div>';
+    App.container.firstChild.appendChild(card);
+
+    let cancelled = false;
+    document.getElementById('btn-qc-cancel').onclick = () => {
+      cancelled = true;
+      App.stopCloudPolling();
+      if (connection) {
+        connection.destroy();
+        connection = null;
+      }
+      App.idleTab = 'recent';
+      App.renderState('IDLE');
+    };
+
+    const FRESH_OFFER_MS = 2 * 60 * 1000; // 2-minute freshness window
+
+    const joinPeerOffer = async (offerSignal) => {
+      if (cancelled) return;
+      App.stopCloudPolling();
+      if (connection) {
+        connection.destroy();
+        connection = null;
+      }
+      App.isOfferer = false;
+      App.updateStatusText(`Found ${displayName}! Securing P2P tunnel...`);
+      connection = new P2PConnection(App);
+      const answerStr = await connection.acceptOfferAndGenerateAnswer(offerSignal, me.deviceId);
+      if (cancelled) return;
+      await fetch(APP_SCRIPT_URL, {
+        method: 'POST',
+        body: JSON.stringify({ room: roomId, type: 'answer', payload: answerStr })
+      });
+    };
+
+    try {
+      // Step 1: Check if peer is already waiting in our private derived room
+      const checkRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`);
+      const checkData = await checkRes.json();
+      if (cancelled) return;
+
+      const existingOffer = checkData.payload
+        ? Protocol.validateSignal(checkData.payload, 'offer', FRESH_OFFER_MS)
+        : null;
+
+      if (existingOffer && existingOffer.f !== me.deviceId) {
+        await joinPeerOffer(existingOffer);
+        return;
+      }
+
+      // Step 2: Otherwise publish our own offer and wait (with glare-free tie-breaker)
+      App.isOfferer = true;
+      App.updateStatusText(`Waiting for ${displayName} to open Quick Connect...`);
+      connection = new P2PConnection(App);
+      const offerStr = await connection.generateOffer(me.deviceId);
+      if (cancelled) return;
+
+      await fetch(APP_SCRIPT_URL, {
+        method: 'POST',
+        body: JSON.stringify({ room: roomId, type: 'offer', payload: offerStr })
+      });
+
+      let pollCount = 0;
+      let polling = true;
+      const shouldYieldOnGlare = String(me.deviceId) > String(contact.id);
+
+      App.stopCloudPolling();
+      App.cloudPollInterval = setInterval(async () => {
+        if (!polling || cancelled || !connection) return;
+        pollCount++;
+        try {
+          // Check for peer's answer
+          const ansRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_answer`);
+          const ansData = await ansRes.json();
+          if (ansData.payload && polling && !cancelled && connection) {
+            const answerSignal = Protocol.validateSignal(ansData.payload, 'answer', FRESH_OFFER_MS);
+            if (answerSignal && answerSignal.i === connection.sessionId) {
+              polling = false;
+              App.stopCloudPolling();
+              App.updateStatusText('Securing P2P tunnel...');
+              await connection.acceptAnswer(answerSignal);
+              return;
+            }
+          }
+
+          // Glare resolution: if both tapped Quick Connect simultaneously, higher deviceId yields cleanly
+          if (shouldYieldOnGlare && pollCount % 2 === 0 && polling && !cancelled && connection) {
+            const offRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`);
+            const offData = await offRes.json();
+            if (offData.payload && polling && !cancelled && connection) {
+              const peerOffer = Protocol.validateSignal(offData.payload, 'offer', FRESH_OFFER_MS);
+              if (peerOffer && peerOffer.f && peerOffer.f !== me.deviceId && peerOffer.i !== connection.sessionId) {
+                polling = false;
+                await joinPeerOffer(peerOffer);
+              }
+            }
+          }
+        } catch (e) {}
+      }, 1500);
+    } catch (e) {
+      App.stopCloudPolling();
+      if (connection) {
+        connection.destroy();
+        connection = null;
+      }
+      if (!cancelled) {
+        App.showAlert('Quick Connect failed. Check your internet connection or use Offline QR mode.', 'Connection Error');
+        App.idleTab = 'recent';
+        App.renderState('IDLE');
+      }
+    }
+  },
+
+  // =========================================================================
+  // QR Scanner, QR Carousel & Standard Cloud / Offline Signaling (Unchanged)
+  // =========================================================================
 
   renderScannerUI(expectedType, onSuccess) {
     const view = Utils.createElement('div', '', 'view idle-view');
@@ -668,7 +1636,6 @@ const App = {
         if (devices && devices.length > 0) {
           cameras = devices;
           if (cameras.length > 1) btnSwitchCam.classList.remove('hidden');
-          // Prefer back camera on first open if available
           if (currentCamIndex === 0) {
             const backIdx = cameras.findIndex((c) => /back|rear|environment/i.test(c.label));
             if (backIdx >= 0) currentCamIndex = backIdx;
@@ -771,6 +1738,9 @@ const App = {
   },
 
   async hostCloudRoom(pin) {
+    App.currentRoomPin = pin;
+    App.isOfferer = true;
+    const me = LocalStore.getDeviceIdentity();
     const safePin = Utils.escapeHtml(pin);
     const card = Utils.createElement('div', '', 'card');
     card.innerHTML = `
@@ -807,7 +1777,7 @@ const App = {
 
     connection = new P2PConnection(App);
     try {
-      const offerStr = await connection.generateOffer();
+      const offerStr = await connection.generateOffer(me.deviceId);
       await fetch(APP_SCRIPT_URL, {
         method: 'POST',
         body: JSON.stringify({ room: pin, type: 'offer', payload: offerStr })
@@ -842,6 +1812,9 @@ const App = {
   },
 
   async joinCloudRoom(pin) {
+    App.currentRoomPin = pin;
+    App.isOfferer = false;
+    const me = LocalStore.getDeviceIdentity();
     const safePin = Utils.escapeHtml(pin);
     const card = Utils.createElement('div', '', 'card');
     card.innerHTML = `
@@ -874,7 +1847,7 @@ const App = {
       if (!offerSignal) throw new Error('Room offer has expired or is invalid.');
 
       App.updateStatusText('Securing P2P tunnel...');
-      const answerStr = await connection.acceptOfferAndGenerateAnswer(offerSignal);
+      const answerStr = await connection.acceptOfferAndGenerateAnswer(offerSignal, me.deviceId);
       await fetch(APP_SCRIPT_URL, {
         method: 'POST',
         body: JSON.stringify({ room: pin, type: 'answer', payload: answerStr })
@@ -890,6 +1863,9 @@ const App = {
   },
 
   async hostManualRoom() {
+    App.currentRoomPin = null;
+    App.isOfferer = true;
+    const me = LocalStore.getDeviceIdentity();
     const card = Utils.createElement('div', '', 'card');
     card.innerHTML = `<h2 class="card-title">Generating Keys...</h2>${animHTML}`;
     App.container.innerHTML = '<div class="view idle-view"></div>';
@@ -897,7 +1873,7 @@ const App = {
 
     setTimeout(async () => {
       connection = new P2PConnection(App);
-      const offerStr = await connection.generateOffer();
+      const offerStr = await connection.generateOffer(me.deviceId);
       const base64 = Utils.encodeBase64Url(offerStr);
       card.innerHTML =
         '<h2 class="card-title">Offline Room</h2><p class="card-sub" style="margin-bottom: 8px;">Have your peer scan this QR stream</p>';
@@ -932,6 +1908,9 @@ const App = {
 
   async handleManualJoin(offerSignal) {
     if (!offerSignal) return;
+    App.currentRoomPin = null;
+    App.isOfferer = false;
+    const me = LocalStore.getDeviceIdentity();
     const card = Utils.createElement('div', '', 'card');
     card.innerHTML = `<h2 class="card-title">Securing...</h2>${animHTML}`;
     App.container.innerHTML = '<div class="view idle-view"></div>';
@@ -939,7 +1918,7 @@ const App = {
 
     setTimeout(async () => {
       connection = new P2PConnection(App);
-      const ansStr = await connection.acceptOfferAndGenerateAnswer(offerSignal);
+      const ansStr = await connection.acceptOfferAndGenerateAnswer(offerSignal, me.deviceId);
       const base64 = Utils.encodeBase64Url(ansStr);
       card.innerHTML =
         '<h2 class="card-title">Send Answer</h2><p class="card-sub" style="margin-bottom: 8px;">Show this QR stream to the host</p>';
@@ -957,6 +1936,10 @@ const App = {
       card.appendChild(btnCancel);
     }, 80);
   },
+
+  // =========================================================================
+  // Live Chat View, Files, Drawing & Local Persistence
+  // =========================================================================
 
   _queueSelectedFiles(fileList) {
     if (!fileList || !fileList.length || !connection) return;
@@ -1117,6 +2100,8 @@ const App = {
     document.getElementById('btn-draw-chat').onclick = () => toggleDraw('chat');
     drawCollapseBtn.onclick = () => drawToolbar.classList.toggle('collapsed');
     document.getElementById('btn-draw-undo').onclick = () => DrawController.undo(true);
+    const redoBtn = document.getElementById('btn-draw-redo');
+    if (redoBtn) redoBtn.onclick = () => DrawController.redo();
     document.getElementById('btn-draw-wipe').onclick = () => DrawController.clearCanvasOnly(true);
     document.getElementById('btn-draw-download').onclick = () => DrawController.download();
     document.getElementById('btn-draw-share').onclick = () => DrawController.share();
@@ -1184,6 +2169,7 @@ const App = {
       if (App.settings.ghostTyping) connection.sendPayload(Protocol.createGhostTyping('', false));
       App.renderMessage(JSON.parse(msgStr), true);
       Synthesizer.playPop();
+      if (navigator.vibrate) navigator.vibrate(10);
       input.value = '';
       input.style.height = '44px';
       activeReplyMsg = null;
@@ -1257,11 +2243,75 @@ const App = {
     App.showToast('Transcript downloaded');
   },
 
+  _flushPendingQuickTransfer() {
+    const { files, text } = App.pendingQuickTransfer;
+    if (!files.length && !text) return;
+    const filesToSend = files.slice();
+    const textToLoad = text;
+    App.clearPendingQuickTransfer();
+
+    if (filesToSend.length && connection) {
+      setTimeout(() => {
+        if (connection && connection.dc && connection.dc.readyState === 'open') {
+          App._queueSelectedFiles(filesToSend);
+          App.showToast(`Quick Transfer: sending ${filesToSend.length} file${filesToSend.length > 1 ? 's' : ''}`);
+        }
+      }, 350);
+    }
+    if (textToLoad) {
+      const input = document.getElementById('chat-input');
+      if (input) {
+        input.value = textToLoad;
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+      }
+    }
+  },
+
+  async _handlePeerHello(msg) {
+    if (!msg.deviceId) return;
+    const existing = await LocalStore.getContact(msg.deviceId);
+    const resolvedPairKey =
+      (existing && existing.pairKey) ||
+      (App.activePeerTarget && App.activePeerTarget.pairKey) ||
+      msg.pairKey ||
+      App.proposedPairKey ||
+      null;
+
+    const contact = await LocalStore.upsertContact({
+      id: msg.deviceId,
+      peerName: msg.name || 'Peer Device',
+      pairKey: resolvedPairKey,
+      lastPin: App.currentRoomPin || (existing && existing.lastPin) || null,
+      lastConnectedAt: Date.now()
+    });
+
+    App.currentPeerId = contact.id;
+    App.currentContact = contact;
+    App._setHeaderBrand(LocalStore.getDisplayName(contact), 'Direct P2P Session', true);
+  },
+
   onStateChange(status, msg) {
     if (status === 'CONNECTED') {
       Synthesizer.init();
       App.renderState('CONNECTED', true);
       App.startHUD();
+
+      // Send backward-compatible HELLO with device identity + shared pairKey for future serverless Quick Connect
+      const me = LocalStore.getDeviceIdentity();
+      if (App.activePeerTarget && App.activePeerTarget.pairKey) {
+        App.proposedPairKey = App.activePeerTarget.pairKey;
+      } else if (App.isOfferer) {
+        App.proposedPairKey = Utils.generateId() + Utils.generateId();
+      } else {
+        App.proposedPairKey = null;
+      }
+      if (connection) {
+        connection.sendPayload(Protocol.createHello(me.deviceId, me.deviceName, App.proposedPairKey));
+      }
+
+      // Auto-send any staged Quick Transfer files / shared text
+      App._flushPendingQuickTransfer();
     } else if (status === 'ERR_PEER_DISCONNECTED' || status === 'CLOSED') {
       clearInterval(App.sessionTimer);
       clearInterval(App.metricsInterval);
@@ -1318,10 +2368,13 @@ const App = {
   },
 
   onMessageRouter(msg) {
-    if (msg.type === Protocol.TYPES.CHAT) {
+    if (msg.type === Protocol.TYPES.HELLO) {
+      App._handlePeerHello(msg);
+    } else if (msg.type === Protocol.TYPES.CHAT) {
       App.renderMessage(msg, false);
       if (connection) connection.sendPayload(Protocol.createReceipt(msg.id, 1));
       Synthesizer.playSwoosh();
+      if (navigator.vibrate) navigator.vibrate(14);
     } else if (msg.type === Protocol.TYPES.GHOST) {
       const cont = document.getElementById('ghost-typing-container');
       const txt = document.getElementById('ghost-text-preview');
@@ -1395,10 +2448,7 @@ const App = {
         batEl.textContent = 'Not supported by peer device';
       } else {
         const chargeTag = msg.charging ? ' ⚡' : '';
-        batEl.textContent = `${msg.level}%${chargeTag} · ${new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit'
-        })}`;
+        batEl.textContent = `${msg.level}%${chargeTag} · ${Utils.formatTime(Date.now())}`;
       }
     } else if (msg.type === Protocol.TYPES.WARN_DISCONNECT) {
       document.getElementById('peer-warn-banner').classList.remove('hidden');
@@ -1414,11 +2464,23 @@ const App = {
     const emptyHint = document.getElementById('chat-empty-hint');
     if (emptyHint) emptyHint.remove();
 
+    const ts = msg.ts || Date.now();
     App.chatHistory.push({
-      sender: isSelf ? 'You' : 'Peer',
+      sender: isSelf ? 'You' : App.currentContact ? LocalStore.getDisplayName(App.currentContact) : 'Peer',
       text: msg.text,
-      ts: msg.ts || Date.now()
+      ts
     });
+
+    if (App.settings.saveHistory && App.currentPeerId) {
+      LocalStore.addMessage(App.currentPeerId, {
+        id: msg.id,
+        sender: isSelf ? 'self' : 'peer',
+        kind: 'text',
+        text: msg.text,
+        reply: msg.reply || null,
+        ts
+      });
+    }
 
     const wrap = Utils.createElement('div', '', `msg-wrap ${isSelf ? 'self' : 'peer'}`);
     wrap.id = msg.id;
@@ -1433,10 +2495,7 @@ const App = {
       html += `<div class="msg-quote">${Utils.escapeHtml(msg.reply.text)}</div>`;
     }
     html += `${Utils.linkifySafe(msg.text)}</div>`;
-    html += `<div class="msg-meta">${new Date(msg.ts || Date.now()).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit'
-    })}${
+    html += `<div class="msg-meta">${Utils.formatTime(ts)}${
       isSelf
         ? `<span class="msg-ticks" id="tick-${Utils.escapeHtml(msg.id)}"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`
         : ''
@@ -1527,6 +2586,19 @@ const App = {
     const emptyHint = document.getElementById('chat-empty-hint');
     if (emptyHint) emptyHint.remove();
 
+    const ts = Date.now();
+    if (App.settings.saveHistory && App.currentPeerId) {
+      LocalStore.createThumbnail(dataUrl, 280).then((thumb) => {
+        LocalStore.addMessage(App.currentPeerId, {
+          id: `d-${Utils.generateId()}`,
+          sender: isSelf ? 'self' : 'peer',
+          kind: 'drawing',
+          thumbDataUrl: thumb,
+          ts
+        });
+      });
+    }
+
     const wrap = Utils.createElement('div', '', `msg-wrap ${isSelf ? 'self' : 'peer'}`);
     const bubble = Utils.createElement('div', '', 'msg-bubble');
     bubble.style.cssText = 'padding: 4px; background: transparent; border: none; box-shadow: none;';
@@ -1534,10 +2606,10 @@ const App = {
     img.src = dataUrl;
     img.className = 'media-preview canvas-snapshot';
     img.alt = 'Shared drawing';
-    img.onclick = () => App.openLightbox(dataUrl, `Webchat-Drawing-${Date.now()}.png`);
+    img.onclick = () => App.openLightbox(dataUrl, `Webchat-Drawing-${ts}.png`);
     bubble.appendChild(img);
 
-    const meta = Utils.createElement('div', 'Drawing', 'msg-meta');
+    const meta = Utils.createElement('div', `Drawing · ${Utils.formatTime(ts)}`, 'msg-meta');
     wrap.appendChild(bubble);
     wrap.appendChild(meta);
     log.appendChild(wrap);
@@ -1554,7 +2626,6 @@ const App = {
     if (status === 2) tick.classList.add('seen');
   },
 
-  // SYNCHRONOUS initialization eliminates dropped chunks while Save Folder stream opens
   onIncomingFileStart(msg) {
     const emptyHint = document.getElementById('chat-empty-hint');
     if (emptyHint) emptyHint.remove();
@@ -1593,7 +2664,6 @@ const App = {
       writeQueue: Promise.resolve()
     };
 
-    // Prepare direct-to-disk stream asynchronously WITHOUT dropping arriving chunks
     if (FileSystem.sessionFolder) {
       incoming.writeQueue = FileSystem.createWritable(incoming.name)
         .then((res) => {
@@ -1643,7 +2713,6 @@ const App = {
     if (FileSystem.sessionFolder) {
       f.diskPending.push(view);
       f.diskPendingBytes += view.byteLength;
-      // Batch writes in 1 MB blocks for fast disk streaming
       if (f.diskPendingBytes >= 1024 * 1024) {
         App._flushDiskBuffer(f);
       }
@@ -1681,13 +2750,9 @@ const App = {
         await f.writeQueue.catch((e) => console.warn(e));
         if (f.stream) {
           if (aborted) {
-            try {
-              await f.stream.abort();
-            } catch (e) {}
+            try { await f.stream.abort(); } catch (e) {}
           } else {
-            try {
-              await f.stream.close();
-            } catch (e) {}
+            try { await f.stream.close(); } catch (e) {}
             if (
               f.fileHandle &&
               (f.mime.startsWith('image/') || f.mime.startsWith('video/') || f.mime.startsWith('audio/'))
@@ -1699,7 +2764,6 @@ const App = {
             }
           }
         } else if (!aborted && f.chunks.length > 0) {
-          // Fallback if disk stream failed mid-transfer
           const blob = new Blob(f.chunks, { type: f.mime });
           url = URL.createObjectURL(blob);
           if (App.settings.autoDownload) App._triggerDownload(url, f.name);
@@ -1715,7 +2779,7 @@ const App = {
     } catch (err) {
       console.error('Error finalizing file:', err);
     } finally {
-      App.onFileTransferComplete(id, url, !aborted, f.mime, f.name);
+      App.onFileTransferComplete(id, url, !aborted, f.mime, f.name, f.size, false);
       if (connection) {
         connection.sendPayload(JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.FILE_ACK, id }));
       }
@@ -1791,9 +2855,11 @@ const App = {
       };
     }
 
+    let previewUrl = null;
     if (isUpload && fileObj) {
-      const url = URL.createObjectURL(fileObj);
-      App._insertMediaPreview(el, url, fileObj.type, name);
+      previewUrl = URL.createObjectURL(fileObj);
+      App._insertMediaPreview(el, previewUrl, fileObj.type, name);
+      App.outgoingFileMeta[id] = { name, size, mime: fileObj.type || '', previewUrl };
     }
 
     const target = batchId && App.activeBatches[batchId]?.ui ? App.activeBatches[batchId].ui : log;
@@ -1829,13 +2895,17 @@ const App = {
     }
   },
 
-  onFileTransferComplete(id, url, success, mimeType = '', filename = '') {
+  onFileTransferComplete(id, url, success, mimeType = '', filename = '', fileSize = 0, isUploadOverride = null) {
     const ui = App.fileUiCache[id];
     const box = ui ? ui.box : document.getElementById(`ui-f-${id}`);
     if (!box) return;
     const txt = ui ? ui.txt : document.getElementById(`text-${id}`);
     const bar = ui ? ui.bar : document.getElementById(`prog-${id}`);
     delete App.fileUiCache[id];
+
+    const outMeta = App.outgoingFileMeta[id];
+    delete App.outgoingFileMeta[id];
+    const isUpload = isUploadOverride !== null ? isUploadOverride : Boolean(outMeta);
 
     const cancelBtn = box.querySelector('.btn-cancel');
     if (cancelBtn) cancelBtn.remove();
@@ -1852,15 +2922,17 @@ const App = {
     }
     if (txt) {
       txt.innerHTML =
-        (FileSystem.sessionFolder && url === null ? 'Saved' : 'Complete') +
+        (FileSystem.sessionFolder && url === null && !isUpload ? 'Saved' : 'Complete') +
         ' <span style="color:var(--success);">✔</span>';
     }
 
     const nameEl = box.querySelector('.file-name');
-    const resolvedName = filename || (nameEl && nameEl.title) || 'download';
+    const resolvedName = filename || (outMeta && outMeta.name) || (nameEl && nameEl.title) || 'download';
+    const resolvedMime = mimeType || (outMeta && outMeta.mime) || '';
+    const resolvedSize = fileSize || (outMeta && outMeta.size) || 0;
 
     if (url && !box.querySelector('.media-preview') && !box.querySelector('.media-preview-audio')) {
-      App._insertMediaPreview(box, url, mimeType, resolvedName);
+      App._insertMediaPreview(box, url, resolvedMime, resolvedName);
     }
 
     if (url) {
@@ -1875,6 +2947,28 @@ const App = {
           App._triggerDownload(url, resolvedName);
         };
         topRow.appendChild(saveBtn);
+      }
+    }
+
+    // Record completed file transfer in local history (with compressed thumbnail for images)
+    if (App.settings.saveHistory && App.currentPeerId) {
+      const thumbSource = resolvedMime.startsWith('image/') ? url || (outMeta && outMeta.previewUrl) : null;
+      const saveRecord = (thumbDataUrl) => {
+        LocalStore.addMessage(App.currentPeerId, {
+          id: `frec-${id}`,
+          sender: isUpload ? 'self' : 'peer',
+          kind: 'file',
+          fileName: resolvedName,
+          fileSize: resolvedSize,
+          fileMime: resolvedMime,
+          thumbDataUrl: thumbDataUrl || null,
+          ts: Date.now()
+        });
+      };
+      if (thumbSource) {
+        LocalStore.createThumbnail(thumbSource, 240).then(saveRecord);
+      } else {
+        saveRecord(null);
       }
     }
   },

@@ -136,7 +136,7 @@ class P2PConnection {
     });
   }
 
-  async generateOffer() {
+  async generateOffer(fromId = null) {
     this._initPC();
     const mainChannel = this.pc.createDataChannel('main', { ordered: true });
     this._setupDataChannel(mainChannel);
@@ -146,10 +146,10 @@ class P2PConnection {
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
     await this._awaitIce();
-    return Protocol.createSignal('offer', this.sessionId, this.pc.localDescription);
+    return Protocol.createSignal('offer', this.sessionId, this.pc.localDescription, fromId);
   }
 
-  async acceptOfferAndGenerateAnswer(offerSignal) {
+  async acceptOfferAndGenerateAnswer(offerSignal, fromId = null) {
     this.sessionId = offerSignal.i;
     this._initPC();
     this.pc.ondatachannel = (e) => this._setupDataChannel(e.channel);
@@ -157,7 +157,7 @@ class P2PConnection {
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     await this._awaitIce();
-    return Protocol.createSignal('answer', this.sessionId, this.pc.localDescription);
+    return Protocol.createSignal('answer', this.sessionId, this.pc.localDescription, fromId);
   }
 
   async acceptAnswer(answerSignal) {
@@ -189,10 +189,9 @@ class P2PConnection {
   _getOptimalChunkSize() {
     const sctpMax = this.pc && this.pc.sctp && this.pc.sctp.maxMessageSize;
     if (sctpMax && Number.isFinite(sctpMax) && sctpMax >= 16384) {
-      // Cap at 128 KB for maximum cross-browser throughput without Safari/Firefox SCTP stalls
       return Math.min(sctpMax, 131072);
     }
-    return 65536; // 64 KB universally safe high-speed default
+    return 65536;
   }
 
   // Event-driven backpressure wait (zero busy-polling)
@@ -215,13 +214,11 @@ class P2PConnection {
       };
       channel.addEventListener('bufferedamountlow', onLow);
       channel.addEventListener('close', done);
-      // Safety fallback in case a browser misses the threshold event
       const fallbackTimer = setTimeout(() => {
         if (!settled) {
           if (channel.readyState !== 'open' || channel.bufferedAmount <= lowWaterMark) {
             done();
           } else {
-            // Re-arm briefly
             const retry = setInterval(() => {
               if (settled || channel.readyState !== 'open' || channel.bufferedAmount <= lowWaterMark) {
                 clearInterval(retry);
@@ -318,7 +315,6 @@ class P2PConnection {
     const item = this.fileQueue.shift();
     const fileId = 'f-' + Utils.generateId();
 
-    // Send FILE_START on the SAME ordered channel as chunks so order is strictly guaranteed
     const headerStr = Protocol.createFileHeader(item.file, fileId, item.bId, item.bTot);
     ch.send(headerStr);
     this.metrics.txBytes += headerStr.length;
@@ -326,9 +322,9 @@ class P2PConnection {
     this.app.onFileTransferStart(fileId, item.file.name, item.file.size, true, item.bId, item.file);
 
     const chunkSize = this._getOptimalChunkSize();
-    const READ_SLAB_SIZE = 2 * 1024 * 1024; // 2 MB disk read-ahead slab
-    const HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB SCTP send buffer target
-    const LOW_WATER_MARK = 1 * 1024 * 1024;  // 1 MB wake-up threshold
+    const READ_SLAB_SIZE = 2 * 1024 * 1024;
+    const HIGH_WATER_MARK = 4 * 1024 * 1024;
+    const LOW_WATER_MARK = 1 * 1024 * 1024;
     ch.bufferedAmountLowThreshold = LOW_WATER_MARK;
 
     let offset = 0;
@@ -345,7 +341,6 @@ class P2PConnection {
         break;
       }
 
-      // Read a 2 MB slab in one disk I/O call instead of per-chunk async reads
       const slabEnd = Math.min(offset + READ_SLAB_SIZE, totalSize);
       let slabBuffer;
       try {
@@ -379,7 +374,6 @@ class P2PConnection {
           offset += sub.byteLength;
           slabPos = sliceEnd;
         } catch (err) {
-          // If buffer transiently overflowed, wait for drain and retry once
           if (err && (err.name === 'OperationError' || err.name === 'QuotaExceededError')) {
             await this._waitForBufferDrain(ch, LOW_WATER_MARK);
             continue;
@@ -389,7 +383,6 @@ class P2PConnection {
           break;
         }
 
-        // Throttle progress UI updates to ~16fps to keep main thread blazing fast
         const now = performance.now();
         if (now - lastUiUpdate >= 65 || offset >= totalSize) {
           lastUiUpdate = now;
@@ -410,7 +403,6 @@ class P2PConnection {
         type: cancelled ? Protocol.TYPES.FILE_CANCEL : Protocol.TYPES.FILE_END,
         id: fileId
       });
-      // Send cancel immediately on main control channel too so peer stops right away
       if (cancelled && ch !== this.dc && this.dc && this.dc.readyState === 'open') {
         this.sendPayload(endPayload);
       }
@@ -420,7 +412,6 @@ class P2PConnection {
 
     this.app.onFileTransferComplete(fileId, null, !cancelled);
 
-    // Wait for peer FILE_ACK (with a safety timeout so queue never wedges)
     clearTimeout(this._ackTimer);
     if (this._destroyed || ch.readyState !== 'open') {
       this.activeTransfer = null;
