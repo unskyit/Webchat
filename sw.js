@@ -1,5 +1,5 @@
-// sw.js - Resilient Desktop & Mobile Offline PWA Cache + Android Web Share Target (v16)
-const CACHE_NAME = 'webchat-v16';
+// sw.js - Resilient Desktop & Mobile Offline PWA Cache + Android Web Share Target (v17)
+const CACHE_NAME = 'webchat-v17';
 const SHARE_DB_NAME = 'WebchatShareInboxDB';
 const SHARE_STORE = 'inbox';
 
@@ -78,7 +78,6 @@ self.addEventListener('fetch', (e) => {
   const reqUrl = new URL(e.request.url);
   if (reqUrl.origin !== self.location.origin) return;
 
-  // Intercept Android Web Share Target POST requests
   if (e.request.method === 'POST' && reqUrl.pathname.endsWith('/share-target')) {
     e.respondWith(
       (async () => {

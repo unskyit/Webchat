@@ -148,7 +148,6 @@ const App = {
     sound: true,
     autoDownload: true,
     saveHistory: true,
-    winCompanion: false
   },
   // v16 Voice Call State (Audio-Only)
   callState: 'IDLE', // 'IDLE' | 'OUTGOING' | 'INCOMING' | 'ACTIVE'
@@ -207,7 +206,6 @@ const App = {
     setChecked('toggle-mode', this.settings.useCloud);
     setChecked('toggle-autodownload', this.settings.autoDownload);
     setChecked('toggle-save-history', this.settings.saveHistory);
-    setChecked('toggle-win-companion', this.settings.winCompanion);
 
     const qrSlider = document.getElementById('qr-slider');
     const qrVal = document.getElementById('qr-slider-val');
@@ -229,6 +227,7 @@ const App = {
     document.body.className = this.settings.darkMode ? 'dark-mode' : 'light-mode';
     const meta = document.getElementById('meta-theme-color');
     if (meta) meta.setAttribute('content', this.settings.darkMode ? '#09090b' : '#f8fafc');
+    if (window.CompanionBridge) CompanionBridge.onThemeChanged(this.settings.darkMode);
   },
 
   _setHeaderBrand(title, sub, showRenameBtn = false) {
@@ -322,18 +321,11 @@ const App = {
         App.saveSettings();
       };
     }
-    const winCompanionToggle = document.getElementById('toggle-win-companion');
-    if (winCompanionToggle) {
-      winCompanionToggle.onchange = (e) => {
-        App.settings.winCompanion = e.target.checked;
-        App.saveSettings();
-        if (window.CompanionBridge) CompanionBridge.setEnabled(App.settings.winCompanion);
-      };
-    }
-    const btnRestoreCompanion = document.getElementById('btn-restore-companion');
-    if (btnRestoreCompanion) {
-      btnRestoreCompanion.onclick = () => {
-        if (window.CompanionBridge) CompanionBridge.restoreFloatingWindow();
+    const btnTogglePipSettings = document.getElementById('btn-toggle-pip-settings');
+    if (btnTogglePipSettings) {
+      btnTogglePipSettings.onclick = () => {
+        closeSettings();
+        if (window.CompanionBridge) CompanionBridge.togglePiPChatWindow();
       };
     }
 
@@ -409,7 +401,6 @@ const App = {
           App.currentContact = updated;
           const dn = LocalStore.getDisplayName(updated);
           App._setHeaderBrand(dn, 'Direct P2P Session', true);
-          if (window.CompanionBridge) CompanionBridge.onPeerNameUpdated(dn);
         });
       };
     }
@@ -505,7 +496,7 @@ const App = {
 
     // Initialize Windows Floating Chat Companion bridge
     if (window.CompanionBridge) {
-      CompanionBridge.init(this.settings.winCompanion);
+      CompanionBridge.init();
     }
 
     App.renderState('IDLE', true);
@@ -525,7 +516,6 @@ const App = {
       } else {
         document.documentElement.style.setProperty('--vvh', `${window.innerHeight}px`);
       }
-      if (window.ScreenController) ScreenController.syncCanvasSize();
     };
 
     syncViewport();
@@ -949,7 +939,7 @@ const App = {
 
       headerActions.innerHTML = `
         <button id="btn-call-head" class="icon-btn header-call-btn" type="button" title="Audio Voice Call">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
         </button>
         <button id="btn-end-head" class="btn-danger btn-sm-inline" type="button">End Chat</button>`;
       document.getElementById('btn-call-head').onclick = () => App.startVoiceCall();
@@ -2246,31 +2236,24 @@ const App = {
         if (connection) connection.stopScreenCasting(true);
       };
     }
-    const btnSharerPip = document.getElementById('btn-sharer-pip');
-    if (btnSharerPip) {
-      btnSharerPip.onclick = () => {
-        if (window.CompanionBridge) CompanionBridge.openPiPChatWindow();
-      };
-    }
-    const btnSharerPreview = document.getElementById('btn-sharer-preview-toggle');
-    if (btnSharerPreview) {
-      btnSharerPreview.onclick = () => {
-        const prev = document.getElementById('sharer-annot-preview');
-        if (prev) {
-          prev.classList.toggle('hidden');
-          btnSharerPreview.classList.toggle('active', !prev.classList.contains('hidden'));
-          if (!prev.classList.contains('hidden') && window.ScreenController) {
-            setTimeout(() => ScreenController.syncSharerCanvasSize(), 40);
-          }
-        }
+    const btnFloatChat = document.getElementById('btn-float-chat');
+    if (btnFloatChat) {
+      btnFloatChat.onclick = () => {
+        diceMenu.classList.remove('active');
+        if (window.CompanionBridge) CompanionBridge.togglePiPChatWindow();
       };
     }
 
-    // Initialize ScreenController (Pinch-Zoom, Live On-Screen Chat, Live Annotations)
+    const btnSharerPip = document.getElementById('btn-sharer-pip');
+    if (btnSharerPip) {
+      btnSharerPip.onclick = () => {
+        if (window.CompanionBridge) CompanionBridge.togglePiPChatWindow();
+      };
+    }
+
+    // Initialize ScreenController (Top-Anchored Screen Share & Pinch-Zoom)
     if (window.ScreenController) {
-      ScreenController.init((annotPayloadStr) => {
-        if (connection) connection.sendPayload(annotPayloadStr);
-      });
+      ScreenController.init();
     }
 
     document.getElementById('btn-chat-settings').onclick = () => {
@@ -2535,7 +2518,6 @@ const App = {
     App.currentContact = contact;
     const displayName = LocalStore.getDisplayName(contact);
     App._setHeaderBrand(displayName, 'Direct P2P Session', true);
-    if (window.CompanionBridge) CompanionBridge.onPeerNameUpdated(displayName);
   },
 
   async _handlePeerHelloSync(msg) {
@@ -2570,10 +2552,8 @@ const App = {
         connection.sendPayload(Protocol.createHello(me.deviceId, me.deviceName, App.proposedPairKey));
       }
 
-      // Authenticate & connect Windows Floating Chat Companion to this room
-      if (window.CompanionBridge && connection) {
-        const peerDisplay = App.activePeerTarget ? LocalStore.getDisplayName(App.activePeerTarget) : 'Peer';
-        CompanionBridge.onRoomConnected(connection.sessionId, peerDisplay, me.deviceName || 'You');
+      if (window.CompanionBridge) {
+        CompanionBridge.onRoomConnected();
       }
 
       // Auto-send any staged Quick Transfer files / shared text
@@ -2681,8 +2661,6 @@ const App = {
       App.updateReceipt(msg.id, msg.status);
     } else if (msg.type && msg.type.startsWith('screen_')) {
       if (connection) connection.handleScreenSignal(msg);
-    } else if (msg.type && msg.type.startsWith('annot_')) {
-      if (window.ScreenController) ScreenController.handleIncomingAnnotation(msg);
     } else if (msg.type && msg.type.startsWith('call_')) {
       App._handleCallMessage(msg);
     } else if (msg.type === Protocol.TYPES.BATTERY_REQ) {
@@ -2851,15 +2829,7 @@ const App = {
       App.receiptObserver.observe(wrap);
     }
 
-    // Sync to YouTube-live-style On-Screen Chat Overlay & Windows Floating Chat Companion
-    const senderLabel = isSelf
-      ? 'You'
-      : App.currentContact
-        ? LocalStore.getDisplayName(App.currentContact)
-        : 'Peer';
-    if (window.ScreenController) {
-      ScreenController.pushLiveChatMessage(senderLabel, msg.text, isSelf);
-    }
+    // Sync live messages to Floating Chat (PiP) if open
     if (window.CompanionBridge) {
       CompanionBridge.onChatMessage(msg, isSelf);
     }
@@ -3258,22 +3228,10 @@ const App = {
     }
   },
 
-  onLocalScreenCastState(active, stream) {
+  onLocalScreenCastState(active) {
     App.setScreenCastButtonState(active);
     const bar = document.getElementById('sharer-status-bar');
-    const prevWrap = document.getElementById('sharer-annot-preview');
-    const prevVid = document.getElementById('sharer-preview-video');
     if (bar) bar.classList.toggle('hidden', !active);
-    if (!active && prevWrap) prevWrap.classList.add('hidden');
-    if (prevVid) prevVid.srcObject = active ? stream : null;
-    if (!active && window.ScreenController) {
-      ScreenController.sharerStrokes = [];
-      ScreenController.sharerLaserTrails = [];
-      ScreenController.redrawSharerCanvas();
-    }
-    if (window.CompanionBridge) {
-      CompanionBridge.onScreenShareState(active);
-    }
     if (active) {
       App.showToast('Screen sharing started (Video only — no audio)');
     }
@@ -3291,7 +3249,6 @@ const App = {
     }
     if (window.ScreenController) {
       ScreenController.resetTransform();
-      setTimeout(() => ScreenController.syncCanvasSize(), 80);
     }
     window.scrollTo(0, 0);
   },
@@ -3391,7 +3348,6 @@ const App = {
       App._updateVoiceCallUI();
       App._syncMuteButtonUI();
       connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_ACCEPT));
-      if (window.CompanionBridge) CompanionBridge.onCallState(true);
     } catch (err) {
       App.showAlert(err.message || 'Microphone access was denied.', 'Voice Call Failed');
       App.rejectIncomingCall();
@@ -3428,7 +3384,6 @@ const App = {
 
     App._updateVoiceCallUI();
     App._syncMuteButtonUI();
-    if (window.CompanionBridge) CompanionBridge.onCallState(false);
   },
 
   toggleCallMute() {
@@ -3488,8 +3443,7 @@ const App = {
         App._startCallTimer();
         App._updateVoiceCallUI();
         App._syncMuteButtonUI();
-        if (window.CompanionBridge) CompanionBridge.onCallState(true);
-      } catch (err) {
+        } catch (err) {
         App.showAlert(err.message || 'Microphone access was denied.', 'Voice Call Failed');
         App.endVoiceCall(true);
       }

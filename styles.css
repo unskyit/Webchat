@@ -3094,3 +3094,70 @@ body.kb-open #media-container {
   background: var(--success-soft);
   border-color: rgba(16, 185, 129, 0.3);
 }
+
+
+/* ==========================================================================
+   v17 Mobile Icon Comfort & Clean Floating Chat Polish
+   ========================================================================== */
+
+@media (max-width: 600px) {
+  .app-header {
+    padding: calc(8px + var(--safe-top)) 12px 8px;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+  .brand {
+    font-size: 0.98rem;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .header-call-btn {
+    width: 34px !important;
+    height: 34px !important;
+  }
+  .btn-sm-inline {
+    padding: 6px 10px !important;
+    font-size: 0.76rem !important;
+  }
+  .sc-group {
+    gap: 2px;
+    padding: 2px;
+  }
+  .sc-btn {
+    width: 24px;
+    height: 24px;
+    font-size: 0.78rem;
+  }
+  .sc-zoom-pill {
+    padding: 0 6px;
+    font-size: 0.68rem;
+  }
+  .vc-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .vc-circle-btn {
+    width: 58px;
+    height: 58px;
+    font-size: 0.68rem;
+  }
+  #chat-input-container {
+    padding: 7px 10px calc(7px + var(--safe-bottom));
+  }
+  #btn-dice,
+  #btn-send {
+    width: 36px;
+    height: 36px;
+  }
+  .action-btn {
+    padding: 8px 11px;
+    font-size: 0.82rem;
+    gap: 8px;
+  }
+}
