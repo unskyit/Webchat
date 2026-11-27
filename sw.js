@@ -1,5 +1,5 @@
-// sw.js - Resilient Desktop & Mobile Offline PWA Cache + Android Web Share Target
-const CACHE_NAME = 'webchat-v15';
+// sw.js - Resilient Desktop & Mobile Offline PWA Cache + Android Web Share Target (v16)
+const CACHE_NAME = 'webchat-v16';
 const SHARE_DB_NAME = 'WebchatShareInboxDB';
 const SHARE_STORE = 'inbox';
 
@@ -14,6 +14,8 @@ const ASSETS = [
   './webrtc.js',
   './draw.js',
   './filesystem.js',
+  './screen-controller.js',
+  './companion-bridge.js',
   './qrcode.min.js',
   './html5-qrcode.min.js',
   './manifest.json',
@@ -107,7 +109,6 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Only handle same-origin GET requests; bypass Google Apps Script & external APIs
   if (e.request.method !== 'GET') return;
 
   if (e.request.mode === 'navigate') {
@@ -123,7 +124,6 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Network-first with cache fallback so GitHub Pages updates apply immediately
   e.respondWith(
     fetch(e.request)
       .then((res) => {

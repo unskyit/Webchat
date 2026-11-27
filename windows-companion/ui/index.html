@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Webchat Floating Chat</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .glass-shell {
+      width: calc(100% - 12px);
+      height: calc(100% - 12px);
+      margin: 6px;
+      border-radius: 20px;
+      background: linear-gradient(
+        155deg,
+        rgba(248, 250, 255, 0.78) 0%,
+        rgba(236, 243, 255, 0.68) 55%,
+        rgba(226, 236, 252, 0.74) 100%
+      );
+      backdrop-filter: blur(22px) saturate(165%);
+      -webkit-backdrop-filter: blur(22px) saturate(165%);
+      border: 1px solid rgba(255, 255, 255, 0.72);
+      box-shadow:
+        0 14px 36px rgba(15, 23, 42, 0.18),
+        0 2px 8px rgba(15, 23, 42, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: opacity 0.35s ease, transform 0.25s ease;
+    }
+
+    /* Intelligent mouse-aware idle translucency */
+    body.idle-translucent .glass-shell {
+      opacity: 0.36;
+    }
+
+    body.hover-awake .glass-shell,
+    .glass-shell:hover {
+      opacity: 1 !important;
+    }
+
+    /* Draggable Frosted Header */
+    .glass-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px 9px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.12));
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      cursor: grab;
+      flex-shrink: 0;
+    }
+
+    .glass-header:active {
+      cursor: grabbing;
+    }
+
+    .peer-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #94a3b8;
+      box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.22);
+      flex-shrink: 0;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .status-dot.live {
+      background: #10b981;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.24);
+    }
+
+    .peer-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .peer-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .peer-sub {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: #475569;
+    }
+
+    .hdr-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .hdr-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(255, 255, 255, 0.55);
+      color: #334155;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .hdr-btn:hover {
+      background: rgba(255, 255, 255, 0.92);
+      color: #0f172a;
+    }
+
+    /* Live Chat Messages Area */
+    .chat-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      user-select: text;
+    }
+
+    .chat-list::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    .chat-list::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.28);
+      border-radius: 99px;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: #475569;
+      font-size: 12px;
+      line-height: 1.45;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      border-radius: 14px;
+    }
+
+    .empty-state strong {
+      display: block;
+      color: #0f172a;
+      margin-bottom: 3px;
+      font-size: 12.5px;
+    }
+
+    .bubble-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 86%;
+      animation: popIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .bubble-row.peer {
+      align-self: flex-start;
+    }
+
+    .bubble-row.self {
+      align-self: flex-end;
+    }
+
+    .bubble {
+      padding: 8px 12px;
+      border-radius: 16px;
+      font-size: 13px;
+      line-height: 1.38;
+      word-break: break-word;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    }
+
+    .bubble-row.peer .bubble {
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.95);
+      color: #0f172a;
+      border-bottom-left-radius: 5px;
+    }
+
+    .bubble-row.self .bubble {
+      background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+      color: #ffffff;
+      border-bottom-right-radius: 5px;
+    }
+
+    .bubble-time {
+      font-size: 9.5px;
+      color: #64748b;
+      margin-top: 2px;
+      padding: 0 4px;
+    }
+
+    .bubble-row.self .bubble-time {
+      text-align: right;
+    }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Compact Reply Input Bar */
+    .input-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px 10px;
+      background: rgba(255, 255, 255, 0.34);
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
+      flex-shrink: 0;
+    }
+
+    #msg-input {
+      flex: 1;
+      min-width: 0;
+      padding: 8px 12px;
+      border-radius: 13px;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(255, 255, 255, 0.84);
+      color: #0f172a;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    #msg-input:focus {
+      border-color: #3b82f6;
+      background: #ffffff;
+    }
+
+    #msg-input::placeholder {
+      color: #64748b;
+    }
+
+    #msg-input:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    #btn-send {
+      width: 34px;
+      height: 34px;
+      border-radius: 12px;
+      border: none;
+      background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+
+    #btn-send:active {
+      transform: scale(0.94);
+    }
+
+    #btn-send:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="glass-shell" id="glass-shell">
+    <div class="glass-header" data-tauri-drag-region>
+      <div class="peer-info" data-tauri-drag-region>
+        <span class="status-dot" id="status-dot"></span>
+        <div class="peer-meta" data-tauri-drag-region>
+          <span class="peer-name" id="peer-name" data-tauri-drag-region>Webchat Companion</span>
+          <span class="peer-sub" id="peer-sub" data-tauri-drag-region>Waiting for browser room...</span>
+        </div>
+      </div>
+      <div class="hdr-actions">
+        <button id="btn-expand" class="hdr-btn" type="button" title="Expand / Compact History">⇕</button>
+        <button id="btn-corner" class="hdr-btn" type="button" title="Snap to Top-Right">⌝</button>
+        <button id="btn-hide" class="hdr-btn" type="button" title="Hide (keeps room &amp; sync active)">—</button>
+      </div>
+    </div>
+
+    <div class="chat-list" id="chat-list">
+      <div class="empty-state" id="empty-state">
+        <strong>Ready for Live Room Sync</strong>
+        Enable <em>Windows Floating Chat</em> in your Webchat browser tab and connect to a room.
+      </div>
+    </div>
+
+    <form class="input-bar" id="chat-form">
+      <input id="msg-input" type="text" placeholder="Reply to room..." autocomplete="off" disabled>
+      <button id="btn-send" type="submit" title="Send" disabled>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+      </button>
+    </form>
+  </div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+    const { listen } = window.__TAURI__.event;
+
+    const chatList = document.getElementById('chat-list');
+    const msgInput = document.getElementById('msg-input');
+    const btnSend = document.getElementById('btn-send');
+    const statusDot = document.getElementById('status-dot');
+    const peerNameEl = document.getElementById('peer-name');
+    const peerSubEl = document.getElementById('peer-sub');
+    const btnExpand = document.getElementById('btn-expand');
+    const btnCorner = document.getElementById('btn-corner');
+    const btnHide = document.getElementById('btn-hide');
+    const glassShell = document.getElementById('glass-shell');
+
+    // Strictly in-memory session messages (NO local disk history by default)
+    let roomConnected = false;
+    let isExpanded = false;
+    let idleTimer = null;
+    let isHovering = false;
+    const seenIds = new Set();
+
+    function formatTime(ts) {
+      try {
+        return new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function wakeUpOverlay(autoFadeMs = 4800) {
+      document.body.classList.remove('idle-translucent');
+      invoke('set_idle_passthrough', { idle: false }).catch(() => {});
+      clearTimeout(idleTimer);
+      if (autoFadeMs > 0) {
+        idleTimer = setTimeout(() => {
+          if (!isHovering && document.activeElement !== msgInput) {
+            document.body.classList.add('idle-translucent');
+            invoke('set_idle_passthrough', { idle: true }).catch(() => {});
+          }
+        }, autoFadeMs);
+      }
+    }
+
+    glassShell.addEventListener('mouseenter', () => {
+      isHovering = true;
+      document.body.classList.add('hover-awake');
+      wakeUpOverlay(0);
+    });
+
+    glassShell.addEventListener('mouseleave', () => {
+      isHovering = false;
+      document.body.classList.remove('hover-awake');
+      if (document.activeElement !== msgInput) {
+        wakeUpOverlay(1600);
+      }
+    });
+
+    msgInput.addEventListener('focus', () => wakeUpOverlay(0));
+    msgInput.addEventListener('blur', () => {
+      if (!isHovering) wakeUpOverlay(2200);
+    });
+
+    function setRoomState(rs) {
+      roomConnected = Boolean(rs && rs.connected);
+      statusDot.classList.toggle('live', roomConnected);
+      peerNameEl.textContent = roomConnected ? (rs.peerName || 'Connected Peer') : 'Webchat Companion';
+      if (roomConnected) {
+        const flags = ['Live P2P Sync'];
+        if (rs.screenSharing) flags.push('Screen Sharing');
+        if (rs.inCall) flags.push('Voice Call');
+        peerSubEl.textContent = flags.join(' · ');
+      } else {
+        peerSubEl.textContent = 'Waiting for browser room...';
+      }
+      msgInput.disabled = !roomConnected;
+      btnSend.disabled = !roomConnected;
+    }
+
+    function appendMessage(m) {
+      if (!m || !m.text) return;
+      if (m.id && seenIds.has(m.id)) return;
+      if (m.id) seenIds.add(m.id);
+
+      const empty = document.getElementById('empty-state');
+      if (empty) empty.remove();
+
+      const row = document.createElement('div');
+      row.className = `bubble-row ${m.sender === 'self' ? 'self' : 'peer'}`;
+
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = m.text;
+
+      const time = document.createElement('div');
+      time.className = 'bubble-time';
+      time.textContent = formatTime(m.ts);
+
+      row.appendChild(bubble);
+      row.appendChild(time);
+      chatList.appendChild(row);
+
+      while (chatList.children.length > 40) {
+        chatList.removeChild(chatList.firstChild);
+      }
+      chatList.scrollTop = chatList.scrollHeight;
+
+      // Incoming messages wake the overlay clearly, then gently turn translucent
+      wakeUpOverlay(4800);
+    }
+
+    function clearMessagesToWaiting() {
+      seenIds.clear();
+      chatList.innerHTML = `
+        <div class="empty-state" id="empty-state">
+          <strong>Session Ended</strong>
+          In-memory chat cleared. Connect a room in Webchat to resume live sync.
+        </div>
+      `;
+    }
+
+    document.getElementById('chat-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text || !roomConnected) return;
+      invoke('send_chat_to_webapp', { text }).catch(() => {});
+      msgInput.value = '';
+      wakeUpOverlay(4000);
+    });
+
+    btnExpand.onclick = () => {
+      isExpanded = !isExpanded;
+      invoke('set_expanded_height', { expanded: isExpanded }).catch(() => {});
+      wakeUpOverlay(4000);
+    };
+
+    btnCorner.onclick = () => {
+      invoke('reset_window_corner').catch(() => {});
+    };
+
+    btnHide.onclick = () => {
+      // Hides window ONLY; room, screen share, audio call, and chat sync remain active
+      invoke('hide_floating_window').catch(() => {});
+    };
+
+    listen('bridge:event', (event) => {
+      const msg = event.payload;
+      if (!msg || !msg.type) return;
+      if (msg.type === 'ROOM_AUTH' || msg.type === 'ROOM_STATE') {
+        setRoomState(msg.roomState);
+        if (msg.roomState && msg.roomState.connected) wakeUpOverlay(4500);
+      } else if (msg.type === 'SYNC_BUFFER' && Array.isArray(msg.messages)) {
+        msg.messages.forEach(appendMessage);
+      } else if (msg.type === 'CHAT_MSG' && msg.message) {
+        appendMessage(msg.message);
+      } else if (msg.type === 'ROOM_DISCONNECTED') {
+        setRoomState({ connected: false });
+        clearMessagesToWaiting();
+      }
+    });
+
+    listen('companion:hover-wake', (event) => {
+      if (event.payload) {
+        document.body.classList.remove('idle-translucent');
+        document.body.classList.add('hover-awake');
+      } else if (!isHovering && document.activeElement !== msgInput) {
+        document.body.classList.remove('hover-awake');
+        document.body.classList.add('idle-translucent');
+      }
+    });
+
+    // Initial gentle fade to translucent after 6s if idle
+    wakeUpOverlay(6000);
+  </script>
+</body>
+</html>

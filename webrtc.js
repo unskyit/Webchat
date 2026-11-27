@@ -1,9 +1,9 @@
-// webrtc.js - High-Speed Dual-Channel WebRTC P2P Engine
+// webrtc.js - High-Speed Dual-Channel WebRTC P2P Engine (v16: Video-Only Screen Share + Audio-Only Voice Call)
 
 class P2PConnection {
   constructor(appController) {
     this.pc = null;
-    this.dc = null;       // Main control / chat / draw channel
+    this.dc = null;       // Main control / chat / draw / annotation / call signaling channel
     this.fileDc = null;   // Dedicated high-throughput ordered file channel
     this.app = appController;
     this.sessionId = Utils.generateId();
@@ -20,8 +20,17 @@ class P2PConnection {
     this.activeTransfer = null;
     this.metrics = { txBytes: 0, rxBytes: 0 };
 
+    // Screen sharing (strictly video-only, NO audio)
     this.screenStream = null;
     this.screenSender = null;
+
+    // Voice calling (strictly audio-only, NO video)
+    this.voiceStream = null;
+    this.voiceSender = null;
+
+    // Serialized renegotiation queue to prevent SDP glare between screen share & voice call
+    this._renegotiateQueue = Promise.resolve();
+
     this._disconnectTimer = null;
     this._ackTimer = null;
     this._destroyed = false;
@@ -72,9 +81,22 @@ class P2PConnection {
       }
     };
 
+    // Properly route video (screen share) vs audio (voice call) tracks
     this.pc.ontrack = (event) => {
-      if (event.streams && event.streams.length > 0) {
-        this.app.onScreenCastReceived(event.streams[0]);
+      if (this._destroyed) return;
+      const track = event.track;
+      const stream = (event.streams && event.streams[0]) || new MediaStream([track]);
+      if (track.kind === 'video') {
+        if (this.app.onScreenCastReceived) {
+          this.app.onScreenCastReceived(stream);
+        }
+        track.onended = () => {
+          if (this.app.onScreenCastStopped) this.app.onScreenCastStopped();
+        };
+      } else if (track.kind === 'audio') {
+        if (this.app.onVoiceTrackReceived) {
+          this.app.onVoiceTrackReceived(stream);
+        }
       }
     };
   }
@@ -118,7 +140,7 @@ class P2PConnection {
     };
   }
 
-  async _awaitIce() {
+  async _awaitIce(timeoutMs = 3000) {
     return new Promise((resolve) => {
       if (!this.pc || this.pc.iceGatheringState === 'complete') return resolve();
       let done = false;
@@ -132,7 +154,7 @@ class P2PConnection {
         if (!this.pc || this.pc.iceGatheringState === 'complete') finish();
       };
       this.pc.addEventListener('icegatheringstatechange', check);
-      setTimeout(finish, 3500);
+      setTimeout(finish, timeoutMs);
     });
   }
 
@@ -145,7 +167,7 @@ class P2PConnection {
 
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
-    await this._awaitIce();
+    await this._awaitIce(2800);
     return Protocol.createSignal('offer', this.sessionId, this.pc.localDescription, fromId);
   }
 
@@ -156,7 +178,7 @@ class P2PConnection {
     await this.pc.setRemoteDescription(new RTCSessionDescription(offerSignal.s));
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
-    await this._awaitIce();
+    await this._awaitIce(2800);
     return Protocol.createSignal('answer', this.sessionId, this.pc.localDescription, fromId);
   }
 
@@ -178,14 +200,245 @@ class P2PConnection {
     }
   }
 
-  // Pick the dedicated file channel when open, falling back to main seamlessly
+  _enqueueRenegotiation(fn) {
+    this._renegotiateQueue = this._renegotiateQueue
+      .then(() => fn())
+      .catch((err) => console.warn('Renegotiation error:', err));
+    return this._renegotiateQueue;
+  }
+
+  async _sendRenegotiationOffer(offerType) {
+    if (!this.pc || this._destroyed) return;
+    // Wait briefly if signalingState isn't stable yet
+    let tries = 0;
+    while (this.pc && this.pc.signalingState !== 'stable' && tries < 20) {
+      await new Promise((r) => setTimeout(r, 100));
+      tries++;
+    }
+    if (!this.pc || this._destroyed) return;
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    this.sendPayload(
+      JSON.stringify({ v: Protocol.VERSION, type: offerType, sdp: this.pc.localDescription })
+    );
+  }
+
+  async _handleRenegotiationOffer(sdp, answerType) {
+    if (!this.pc || this._destroyed) return;
+    // Handle polite rollback if glare occurs
+    if (this.pc.signalingState !== 'stable') {
+      try {
+        await this.pc.setLocalDescription({ type: 'rollback' });
+      } catch (e) {}
+    }
+    await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    this.sendPayload(
+      JSON.stringify({ v: Protocol.VERSION, type: answerType, sdp: this.pc.localDescription })
+    );
+  }
+
+  async _handleRenegotiationAnswer(sdp) {
+    if (!this.pc || this._destroyed) return;
+    if (this.pc.signalingState === 'have-local-offer') {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    }
+  }
+
+  // =========================================================================
+  // Screen Sharing (Strictly Video-Only, ZERO Audio, Optimized Bitrate)
+  // =========================================================================
+
+  async toggleScreenCasting() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      this.app.showAlert('Screen sharing is not supported on this device or browser.', 'Unsupported');
+      return;
+    }
+
+    if (this.screenStream) {
+      await this.stopScreenCasting(true);
+      return;
+    }
+
+    try {
+      // Strictly audio: false so screen sharing NEVER captures or sends audio
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          cursor: 'always',
+          frameRate: { ideal: 30, max: 30 }
+        },
+        audio: false
+      });
+
+      // Safety guard: stop and remove any audio track if a browser ignored audio:false
+      stream.getAudioTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+        try { stream.removeTrack(t); } catch (e) {}
+      });
+
+      const track = stream.getVideoTracks()[0];
+      if (!track) return;
+
+      // Optimize for crisp text/UI detail on screen shares
+      try {
+        if ('contentHint' in track) track.contentHint = 'detail';
+      } catch (e) {}
+
+      this.screenStream = stream;
+      track.onended = () => {
+        if (this.screenStream) this.stopScreenCasting(true);
+      };
+
+      await this._enqueueRenegotiation(async () => {
+        if (!this.pc || !this.screenStream) return;
+        this.screenSender = this.pc.addTrack(track, this.screenStream);
+        // Optimize video bitrate for crisp, low-latency desktop text
+        try {
+          const params = this.screenSender.getParameters();
+          if (!params.encodings) params.encodings = [{}];
+          params.encodings[0].maxBitrate = 2500000; // 2.5 Mbps cap for smooth clarity
+          params.degradationPreference = 'maintain-resolution';
+          await this.screenSender.setParameters(params);
+        } catch (e) {}
+        await this._sendRenegotiationOffer(Protocol.TYPES.SCREEN_OFFER);
+      });
+
+      if (this.app.onLocalScreenCastState) this.app.onLocalScreenCastState(true, this.screenStream);
+    } catch (e) {
+      console.warn('Screen casting failed or cancelled:', e);
+    }
+  }
+
+  async stopScreenCasting(notifyPeer = true) {
+    if (!this.screenStream && !this.screenSender) return;
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+      });
+      this.screenStream = null;
+    }
+    if (this.screenSender && this.pc) {
+      const sender = this.screenSender;
+      this.screenSender = null;
+      await this._enqueueRenegotiation(async () => {
+        if (!this.pc || this._destroyed) return;
+        try {
+          this.pc.removeTrack(sender);
+          await this._sendRenegotiationOffer(Protocol.TYPES.SCREEN_OFFER);
+        } catch (e) {}
+      });
+    }
+    if (notifyPeer) {
+      this.sendPayload(JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.SCREEN_STOP }));
+    }
+    if (this.app.onLocalScreenCastState) this.app.onLocalScreenCastState(false, null);
+  }
+
+  async handleScreenSignal(msg) {
+    if (!this.pc || this._destroyed) return;
+    if (msg.type === Protocol.TYPES.SCREEN_OFFER) {
+      await this._enqueueRenegotiation(() =>
+        this._handleRenegotiationOffer(msg.sdp, Protocol.TYPES.SCREEN_ANSWER)
+      );
+    } else if (msg.type === Protocol.TYPES.SCREEN_ANSWER) {
+      await this._enqueueRenegotiation(() => this._handleRenegotiationAnswer(msg.sdp));
+    } else if (msg.type === Protocol.TYPES.SCREEN_STOP) {
+      if (this.app.onScreenCastStopped) this.app.onScreenCastStopped();
+    }
+  }
+
+  // =========================================================================
+  // Audio-Only Voice Calling (Strictly NO Video, Clean Mic Teardown)
+  // =========================================================================
+
+  async startVoiceAudio() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Microphone is not supported on this browser or device.');
+    }
+    if (this.voiceStream) return true;
+
+    // Strictly audio-only, video: false
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: false
+    });
+
+    const audioTrack = stream.getAudioTracks()[0];
+    if (!audioTrack) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error('No microphone audio track available.');
+    }
+
+    this.voiceStream = stream;
+    await this._enqueueRenegotiation(async () => {
+      if (!this.pc || !this.voiceStream || this._destroyed) return;
+      this.voiceSender = this.pc.addTrack(audioTrack, this.voiceStream);
+      try {
+        const params = this.voiceSender.getParameters();
+        if (!params.encodings) params.encodings = [{}];
+        params.encodings[0].maxBitrate = 64000; // Crisp Opus voice at 64 kbps
+        await this.voiceSender.setParameters(params);
+      } catch (e) {}
+      await this._sendRenegotiationOffer(Protocol.TYPES.CALL_OFFER);
+    });
+    return true;
+  }
+
+  setVoiceMuted(muted) {
+    if (!this.voiceStream) return;
+    this.voiceStream.getAudioTracks().forEach((t) => {
+      t.enabled = !muted;
+    });
+  }
+
+  async stopVoiceAudio(renegotiate = true) {
+    if (this.voiceStream) {
+      this.voiceStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+      });
+      this.voiceStream = null;
+    }
+    if (this.voiceSender && this.pc) {
+      const sender = this.voiceSender;
+      this.voiceSender = null;
+      if (renegotiate && !this._destroyed) {
+        await this._enqueueRenegotiation(async () => {
+          if (!this.pc || this._destroyed) return;
+          try {
+            this.pc.removeTrack(sender);
+            await this._sendRenegotiationOffer(Protocol.TYPES.CALL_OFFER);
+          } catch (e) {}
+        });
+      }
+    }
+  }
+
+  async handleCallSdpSignal(msg) {
+    if (!this.pc || this._destroyed) return;
+    if (msg.type === Protocol.TYPES.CALL_OFFER) {
+      await this._enqueueRenegotiation(() =>
+        this._handleRenegotiationOffer(msg.sdp, Protocol.TYPES.CALL_ANSWER)
+      );
+    } else if (msg.type === Protocol.TYPES.CALL_ANSWER) {
+      await this._enqueueRenegotiation(() => this._handleRenegotiationAnswer(msg.sdp));
+    }
+  }
+
+  // =========================================================================
+  // High-Speed File Transfer Queue
+  // =========================================================================
+
   _getFileChannel() {
     if (this.fileDc && this.fileDc.readyState === 'open') return this.fileDc;
     if (this.dc && this.dc.readyState === 'open') return this.dc;
     return null;
   }
 
-  // Negotiate an optimal, browser-safe SCTP chunk size (64 KB to 128 KB)
   _getOptimalChunkSize() {
     const sctpMax = this.pc && this.pc.sctp && this.pc.sctp.maxMessageSize;
     if (sctpMax && Number.isFinite(sctpMax) && sctpMax >= 16384) {
@@ -194,7 +447,6 @@ class P2PConnection {
     return 65536;
   }
 
-  // Event-driven backpressure wait (zero busy-polling)
   _waitForBufferDrain(channel, lowWaterMark) {
     return new Promise((resolve) => {
       if (!channel || channel.readyState !== 'open' || channel.bufferedAmount <= lowWaterMark) {
@@ -229,65 +481,6 @@ class P2PConnection {
         }
       }, 100);
     });
-  }
-
-  async toggleScreenCasting() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      this.app.showAlert('Screen sharing is not supported on this device or browser.', 'Unsupported');
-      return;
-    }
-
-    if (this.screenStream) {
-      this.screenStream.getTracks().forEach((t) => t.stop());
-      this.screenStream = null;
-      if (this.screenSender && this.pc) {
-        try {
-          this.pc.removeTrack(this.screenSender);
-        } catch (e) {}
-        this.screenSender = null;
-      }
-      this.sendPayload(JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.SCREEN_STOP }));
-      if (this.app.setScreenCastButtonState) this.app.setScreenCastButtonState(false);
-      return;
-    }
-
-    try {
-      this.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      const track = this.screenStream.getVideoTracks()[0];
-
-      track.onended = () => {
-        if (this.screenStream) this.toggleScreenCasting();
-      };
-
-      this.screenSender = this.pc.addTrack(track, this.screenStream);
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      this.sendPayload(
-        JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.SCREEN_OFFER, sdp: this.pc.localDescription })
-      );
-      if (this.app.setScreenCastButtonState) this.app.setScreenCastButtonState(true);
-    } catch (e) {
-      console.warn('Screen casting failed or cancelled:', e);
-    }
-  }
-
-  async handleScreenSignal(msg) {
-    if (!this.pc) return;
-    if (msg.type === Protocol.TYPES.SCREEN_OFFER) {
-      await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      const answer = await this.pc.createAnswer();
-      await this.pc.setLocalDescription(answer);
-      this.sendPayload(
-        JSON.stringify({ v: Protocol.VERSION, type: Protocol.TYPES.SCREEN_ANSWER, sdp: this.pc.localDescription })
-      );
-    } else if (msg.type === Protocol.TYPES.SCREEN_ANSWER) {
-      await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-    } else if (msg.type === Protocol.TYPES.SCREEN_STOP) {
-      const cont = document.getElementById('media-container');
-      if (cont) cont.classList.add('hidden');
-      const vid = document.getElementById('remote-screen');
-      if (vid && vid.srcObject) vid.srcObject = null;
-    }
   }
 
   enqueueFiles(files, batchId = null) {
@@ -451,6 +644,20 @@ class P2PConnection {
     this.fileQueue = [];
     this.isTransferring = false;
     this.activeTransfer = null;
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+      });
+      this.screenStream = null;
+      this.screenSender = null;
+    }
+    if (this.voiceStream) {
+      this.voiceStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+      });
+      this.voiceStream = null;
+      this.voiceSender = null;
+    }
     if (this.fileDc) {
       try { this.fileDc.close(); } catch (e) {}
       this.fileDc = null;
@@ -462,10 +669,6 @@ class P2PConnection {
     if (this.pc) {
       try { this.pc.close(); } catch (e) {}
       this.pc = null;
-    }
-    if (this.screenStream) {
-      this.screenStream.getTracks().forEach((t) => t.stop());
-      this.screenStream = null;
     }
   }
 }

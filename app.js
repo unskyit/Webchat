@@ -101,6 +101,40 @@ const Synthesizer = {
     gain.gain.exponentialRampToValueAtTime(0.008, t + 0.28);
     osc.start(t);
     osc.stop(t + 0.32);
+  },
+  _ringTimer: null,
+  playRingTone(isIncoming = true) {
+    if (!App.settings.sound) return;
+    this.init();
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const notes = isIncoming ? [523.25, 659.25, 783.99] : [440, 480];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.type = 'sine';
+      const start = t + idx * (isIncoming ? 0.14 : 0.0);
+      const dur = isIncoming ? 0.18 : 0.45;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(isIncoming ? 0.09 : 0.045, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.004, start + dur);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    });
+  },
+  startRingtone(isIncoming = true) {
+    this.stopRingtone();
+    this.playRingTone(isIncoming);
+    this._ringTimer = setInterval(() => this.playRingTone(isIncoming), isIncoming ? 2100 : 2600);
+  },
+  stopRingtone() {
+    if (this._ringTimer) {
+      clearInterval(this._ringTimer);
+      this._ringTimer = null;
+    }
   }
 };
 
@@ -113,8 +147,14 @@ const App = {
     ghostTyping: false,
     sound: true,
     autoDownload: true,
-    saveHistory: true
+    saveHistory: true,
+    winCompanion: false
   },
+  // v16 Voice Call State (Audio-Only)
+  callState: 'IDLE', // 'IDLE' | 'OUTGOING' | 'INCOMING' | 'ACTIVE'
+  callMuted: false,
+  callTimer: null,
+  callStartTime: 0,
   sessionTimer: null,
   sessionStartTime: 0,
   metricsInterval: null,
@@ -167,6 +207,7 @@ const App = {
     setChecked('toggle-mode', this.settings.useCloud);
     setChecked('toggle-autodownload', this.settings.autoDownload);
     setChecked('toggle-save-history', this.settings.saveHistory);
+    setChecked('toggle-win-companion', this.settings.winCompanion);
 
     const qrSlider = document.getElementById('qr-slider');
     const qrVal = document.getElementById('qr-slider-val');
@@ -281,6 +322,32 @@ const App = {
         App.saveSettings();
       };
     }
+    const winCompanionToggle = document.getElementById('toggle-win-companion');
+    if (winCompanionToggle) {
+      winCompanionToggle.onchange = (e) => {
+        App.settings.winCompanion = e.target.checked;
+        App.saveSettings();
+        if (window.CompanionBridge) CompanionBridge.setEnabled(App.settings.winCompanion);
+      };
+    }
+    const btnRestoreCompanion = document.getElementById('btn-restore-companion');
+    if (btnRestoreCompanion) {
+      btnRestoreCompanion.onclick = () => {
+        if (window.CompanionBridge) CompanionBridge.restoreFloatingWindow();
+      };
+    }
+
+    // Voice Call UI Controls (WhatsApp-style, audio-only)
+    const btnCallAccept = document.getElementById('btn-call-accept');
+    const btnCallReject = document.getElementById('btn-call-reject');
+    const btnCallCancel = document.getElementById('btn-call-cancel');
+    const btnVcMute = document.getElementById('btn-vc-mute');
+    const btnVcEnd = document.getElementById('btn-vc-end');
+    if (btnCallAccept) btnCallAccept.onclick = () => App.acceptIncomingCall();
+    if (btnCallReject) btnCallReject.onclick = () => App.rejectIncomingCall();
+    if (btnCallCancel) btnCallCancel.onclick = () => App.endVoiceCall(true);
+    if (btnVcMute) btnVcMute.onclick = () => App.toggleCallMute();
+    if (btnVcEnd) btnVcEnd.onclick = () => App.endVoiceCall(true);
     document.getElementById('toggle-mode').onchange = (e) => {
       App.settings.useCloud = e.target.checked;
       App.saveSettings();
@@ -340,7 +407,9 @@ const App = {
         const currentName = App.currentContact ? LocalStore.getDisplayName(App.currentContact) : 'Peer';
         App.openRenameModal(App.currentPeerId, currentName, (updated) => {
           App.currentContact = updated;
-          App._setHeaderBrand(LocalStore.getDisplayName(updated), 'Direct P2P Session', true);
+          const dn = LocalStore.getDisplayName(updated);
+          App._setHeaderBrand(dn, 'Direct P2P Session', true);
+          if (window.CompanionBridge) CompanionBridge.onPeerNameUpdated(dn);
         });
       };
     }
@@ -431,7 +500,40 @@ const App = {
     // Check Android Web Share Target inbox (?shared=1)
     this._checkAndroidShareInbox();
 
+    // Lock mobile visualViewport so virtual keyboard never pushes screen share above top
+    this._initMobileViewportLock();
+
+    // Initialize Windows Floating Chat Companion bridge
+    if (window.CompanionBridge) {
+      CompanionBridge.init(this.settings.winCompanion);
+    }
+
     App.renderState('IDLE', true);
+  },
+
+  _initMobileViewportLock() {
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+        document.documentElement.style.setProperty('--vvtop', `${Math.round(vv.offsetTop)}px`);
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+        const isKeyboardOpen = vv.height < window.innerHeight * 0.78;
+        document.body.classList.toggle('kb-open', isKeyboardOpen);
+      } else {
+        document.documentElement.style.setProperty('--vvh', `${window.innerHeight}px`);
+      }
+      if (window.ScreenController) ScreenController.syncCanvasSize();
+    };
+
+    syncViewport();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+    }
+    window.addEventListener('resize', syncViewport);
   },
 
   // =========================================================================
@@ -804,6 +906,9 @@ const App = {
 
     if (state === 'IDLE') {
       if (typeof DrawController !== 'undefined') DrawController.clear(false);
+      App.endVoiceCall(false);
+      if (window.ScreenController) ScreenController.resetAll();
+      if (window.CompanionBridge) CompanionBridge.onRoomDisconnected();
       KeepAlive.stop();
       if (connPill) connPill.classList.add('hidden');
       if (exportBtn) exportBtn.classList.add('hidden');
@@ -842,7 +947,12 @@ const App = {
         : 'Webchat';
       App._setHeaderBrand(initialTitle, 'Direct P2P Session', Boolean(App.activePeerTarget));
 
-      headerActions.innerHTML = `<button id="btn-end-head" class="btn-danger btn-sm-inline" type="button">End Chat</button>`;
+      headerActions.innerHTML = `
+        <button id="btn-call-head" class="icon-btn header-call-btn" type="button" title="Audio Voice Call">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+        </button>
+        <button id="btn-end-head" class="btn-danger btn-sm-inline" type="button">End Chat</button>`;
+      document.getElementById('btn-call-head').onclick = () => App.startVoiceCall();
 
       document.getElementById('btn-end-head').onclick = () => {
         if (!connection) return;
@@ -1392,6 +1502,18 @@ const App = {
   // Serverless Quick Reconnect (Zero Custom Server, Glare-Free Auto-Role)
   // =========================================================================
 
+  async _fetchJson(url, options = {}, timeoutMs = 8500) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   async quickConnectContact(contact) {
     if (!contact) return;
     const displayName = LocalStore.getDisplayName(contact);
@@ -1458,109 +1580,187 @@ const App = {
     App.container.firstChild.appendChild(card);
 
     let cancelled = false;
-    document.getElementById('btn-qc-cancel').onclick = () => {
-      cancelled = true;
+    let joinWatchdog = null;
+    const triedOfferIds = new Set();
+    const FRESH_OFFER_MS = 35 * 1000; // 35s strict freshness prevents stale ghost offers
+    const shouldYieldOnGlare = String(me.deviceId) > String(contact.id);
+
+    const cleanupAttempt = () => {
+      clearTimeout(joinWatchdog);
+      joinWatchdog = null;
       App.stopCloudPolling();
       if (connection) {
         connection.destroy();
         connection = null;
       }
+    };
+
+    document.getElementById('btn-qc-cancel').onclick = () => {
+      cancelled = true;
+      cleanupAttempt();
       App.idleTab = 'recent';
       App.renderState('IDLE');
     };
 
-    const FRESH_OFFER_MS = 2 * 60 * 1000; // 2-minute freshness window
-
+    // Symmetric Joiner Flow (with 10s stale-offer watchdog that falls back to publishing our own offer)
     const joinPeerOffer = async (offerSignal) => {
       if (cancelled) return;
-      App.stopCloudPolling();
-      if (connection) {
-        connection.destroy();
-        connection = null;
-      }
+      triedOfferIds.add(offerSignal.i);
+      cleanupAttempt();
       App.isOfferer = false;
       App.updateStatusText(`Found ${displayName}! Securing P2P tunnel...`);
       connection = new P2PConnection(App);
-      const answerStr = await connection.acceptOfferAndGenerateAnswer(offerSignal, me.deviceId);
+      const localConn = connection;
+      try {
+        const answerStr = await localConn.acceptOfferAndGenerateAnswer(offerSignal, me.deviceId);
+        if (cancelled || connection !== localConn) return;
+        await App._fetchJson(APP_SCRIPT_URL, {
+          method: 'POST',
+          body: JSON.stringify({ room: roomId, type: 'answer', payload: answerStr })
+        });
+        // Watchdog: if peer's offer was abandoned/cancelled, recover seamlessly and become offerer
+        joinWatchdog = setTimeout(() => {
+          if (cancelled || connection !== localConn) return;
+          if (!localConn._connectedNotified) {
+            App.updateStatusText(`Refreshing connection with ${displayName}...`);
+            publishAndPollOffer();
+          }
+        }, 10500);
+      } catch (err) {
+        if (!cancelled) {
+          setTimeout(() => {
+            if (!cancelled) publishAndPollOffer();
+          }, 1200);
+        }
+      }
+    };
+
+    // Symmetric Offerer Flow (with periodic heartbeat refresh & bidirectional glare resolution)
+    const publishAndPollOffer = async () => {
       if (cancelled) return;
-      await fetch(APP_SCRIPT_URL, {
-        method: 'POST',
-        body: JSON.stringify({ room: roomId, type: 'answer', payload: answerStr })
-      });
+      cleanupAttempt();
+      App.isOfferer = true;
+      App.updateStatusText(`Waiting for ${displayName}... (either device can tap Quick Connect)`);
+      connection = new P2PConnection(App);
+      const localConn = connection;
+      let offerStr;
+      try {
+        offerStr = await localConn.generateOffer(me.deviceId);
+        if (cancelled || connection !== localConn) return;
+        await App._fetchJson(APP_SCRIPT_URL, {
+          method: 'POST',
+          body: JSON.stringify({ room: roomId, type: 'offer', payload: offerStr })
+        });
+      } catch (err) {
+        if (!cancelled) {
+          App.updateStatusText('Retrying relay...');
+          setTimeout(() => { if (!cancelled) publishAndPollOffer(); }, 1800);
+        }
+        return;
+      }
+
+      let pollCount = 0;
+      let lastPublishTs = Date.now();
+      let busy = false;
+
+      App.stopCloudPolling();
+      App.cloudPollInterval = setInterval(async () => {
+        if (cancelled || busy || connection !== localConn || localConn._connectedNotified) return;
+        busy = true;
+        pollCount++;
+        try {
+          // 1. Check for peer's matching answer
+          const ansData = await App._fetchJson(
+            `${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_answer`
+          );
+          if (ansData && ansData.payload && !cancelled && connection === localConn) {
+            const answerSignal = Protocol.validateSignal(ansData.payload, 'answer', FRESH_OFFER_MS * 2);
+            if (answerSignal && answerSignal.i === localConn.sessionId) {
+              App.stopCloudPolling();
+              App.updateStatusText('Securing P2P tunnel...');
+              await localConn.acceptAnswer(answerSignal);
+              // Safety watchdog in case ICE stalls
+              joinWatchdog = setTimeout(() => {
+                if (!cancelled && connection === localConn && !localConn._connectedNotified) {
+                  publishAndPollOffer();
+                }
+              }, 11000);
+              busy = false;
+              return;
+            }
+          }
+
+          // 2. Every 2nd poll, inspect room offer slot for bidirectional glare resolution
+          if (pollCount % 2 === 0 && !cancelled && connection === localConn) {
+            const offData = await App._fetchJson(
+              `${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`
+            );
+            const peerOffer =
+              offData && offData.payload
+                ? Protocol.validateSignal(offData.payload, 'offer', FRESH_OFFER_MS)
+                : null;
+
+            if (
+              peerOffer &&
+              peerOffer.f &&
+              peerOffer.f !== me.deviceId &&
+              peerOffer.i !== localConn.sessionId &&
+              !triedOfferIds.has(peerOffer.i)
+            ) {
+              if (shouldYieldOnGlare) {
+                // Higher deviceId yields and answers the peer's offer immediately
+                busy = false;
+                await joinPeerOffer(peerOffer);
+                return;
+              } else {
+                // Lower deviceId re-asserts its offer so the yielding peer sees it right away
+                const refreshed = Protocol.createSignal('offer', localConn.sessionId, localConn.pc.localDescription, me.deviceId);
+                await App._fetchJson(APP_SCRIPT_URL, {
+                  method: 'POST',
+                  body: JSON.stringify({ room: roomId, type: 'offer', payload: refreshed })
+                });
+                lastPublishTs = Date.now();
+              }
+            } else if (Date.now() - lastPublishTs > 18000 && localConn.pc && localConn.pc.localDescription) {
+              // Refresh offer timestamp so it stays within FRESH_OFFER_MS while waiting
+              const refreshed = Protocol.createSignal('offer', localConn.sessionId, localConn.pc.localDescription, me.deviceId);
+              await App._fetchJson(APP_SCRIPT_URL, {
+                method: 'POST',
+                body: JSON.stringify({ room: roomId, type: 'offer', payload: refreshed })
+              });
+              lastPublishTs = Date.now();
+            }
+          }
+        } catch (e) {
+          // Transient relay error — silently retry on next poll tick
+        } finally {
+          busy = false;
+        }
+      }, 1250);
     };
 
     try {
-      // Step 1: Check if peer is already waiting in our private derived room
-      const checkRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`);
-      const checkData = await checkRes.json();
+      // Initial check: if peer already published a fresh offer, join immediately!
+      const checkData = await App._fetchJson(
+        `${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`
+      );
       if (cancelled) return;
 
-      const existingOffer = checkData.payload
-        ? Protocol.validateSignal(checkData.payload, 'offer', FRESH_OFFER_MS)
-        : null;
+      const existingOffer =
+        checkData && checkData.payload
+          ? Protocol.validateSignal(checkData.payload, 'offer', FRESH_OFFER_MS)
+          : null;
 
       if (existingOffer && existingOffer.f !== me.deviceId) {
         await joinPeerOffer(existingOffer);
         return;
       }
 
-      // Step 2: Otherwise publish our own offer and wait (with glare-free tie-breaker)
-      App.isOfferer = true;
-      App.updateStatusText(`Waiting for ${displayName} to open Quick Connect...`);
-      connection = new P2PConnection(App);
-      const offerStr = await connection.generateOffer(me.deviceId);
-      if (cancelled) return;
-
-      await fetch(APP_SCRIPT_URL, {
-        method: 'POST',
-        body: JSON.stringify({ room: roomId, type: 'offer', payload: offerStr })
-      });
-
-      let pollCount = 0;
-      let polling = true;
-      const shouldYieldOnGlare = String(me.deviceId) > String(contact.id);
-
-      App.stopCloudPolling();
-      App.cloudPollInterval = setInterval(async () => {
-        if (!polling || cancelled || !connection) return;
-        pollCount++;
-        try {
-          // Check for peer's answer
-          const ansRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_answer`);
-          const ansData = await ansRes.json();
-          if (ansData.payload && polling && !cancelled && connection) {
-            const answerSignal = Protocol.validateSignal(ansData.payload, 'answer', FRESH_OFFER_MS);
-            if (answerSignal && answerSignal.i === connection.sessionId) {
-              polling = false;
-              App.stopCloudPolling();
-              App.updateStatusText('Securing P2P tunnel...');
-              await connection.acceptAnswer(answerSignal);
-              return;
-            }
-          }
-
-          // Glare resolution: if both tapped Quick Connect simultaneously, higher deviceId yields cleanly
-          if (shouldYieldOnGlare && pollCount % 2 === 0 && polling && !cancelled && connection) {
-            const offRes = await fetch(`${APP_SCRIPT_URL}?room=${encodeURIComponent(roomId)}&type=get_offer`);
-            const offData = await offRes.json();
-            if (offData.payload && polling && !cancelled && connection) {
-              const peerOffer = Protocol.validateSignal(offData.payload, 'offer', FRESH_OFFER_MS);
-              if (peerOffer && peerOffer.f && peerOffer.f !== me.deviceId && peerOffer.i !== connection.sessionId) {
-                polling = false;
-                await joinPeerOffer(peerOffer);
-              }
-            }
-          }
-        } catch (e) {}
-      }, 1500);
+      await publishAndPollOffer();
     } catch (e) {
-      App.stopCloudPolling();
-      if (connection) {
-        connection.destroy();
-        connection = null;
-      }
+      cleanupAttempt();
       if (!cancelled) {
-        App.showAlert('Quick Connect failed. Check your internet connection or use Offline QR mode.', 'Connection Error');
+        App.showAlert('Quick Connect could not reach the relay. Check your internet connection or use Offline QR mode.', 'Connection Error');
         App.idleTab = 'recent';
         App.renderState('IDLE');
       }
@@ -2026,23 +2226,51 @@ const App = {
       }
     };
 
+    const btnVoiceCall = document.getElementById('btn-voice-call');
+    if (btnVoiceCall) {
+      btnVoiceCall.onclick = () => {
+        diceMenu.classList.remove('active');
+        App.startVoiceCall();
+      };
+    }
+
     document.getElementById('btn-screen-cast').onclick = () => {
       diceMenu.classList.remove('active');
       if (connection) connection.toggleScreenCasting();
     };
 
-    const btnFullscreen = document.getElementById('btn-fullscreen-cast');
-    if (btnFullscreen) {
-      btnFullscreen.onclick = () => {
-        const cont = document.getElementById('media-container');
-        if (!document.fullscreenElement) {
-          if (cont.requestFullscreen) cont.requestFullscreen();
-          else if (cont.webkitRequestFullscreen) cont.webkitRequestFullscreen();
-        } else {
-          if (document.exitFullscreen) document.exitFullscreen();
-          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    // Sharer bar controls
+    const btnSharerStop = document.getElementById('btn-sharer-stop');
+    if (btnSharerStop) {
+      btnSharerStop.onclick = () => {
+        if (connection) connection.stopScreenCasting(true);
+      };
+    }
+    const btnSharerPip = document.getElementById('btn-sharer-pip');
+    if (btnSharerPip) {
+      btnSharerPip.onclick = () => {
+        if (window.CompanionBridge) CompanionBridge.openPiPChatWindow();
+      };
+    }
+    const btnSharerPreview = document.getElementById('btn-sharer-preview-toggle');
+    if (btnSharerPreview) {
+      btnSharerPreview.onclick = () => {
+        const prev = document.getElementById('sharer-annot-preview');
+        if (prev) {
+          prev.classList.toggle('hidden');
+          btnSharerPreview.classList.toggle('active', !prev.classList.contains('hidden'));
+          if (!prev.classList.contains('hidden') && window.ScreenController) {
+            setTimeout(() => ScreenController.syncSharerCanvasSize(), 40);
+          }
         }
       };
+    }
+
+    // Initialize ScreenController (Pinch-Zoom, Live On-Screen Chat, Live Annotations)
+    if (window.ScreenController) {
+      ScreenController.init((annotPayloadStr) => {
+        if (connection) connection.sendPayload(annotPayloadStr);
+      });
     }
 
     document.getElementById('btn-chat-settings').onclick = () => {
@@ -2164,12 +2392,7 @@ const App = {
     const sendMsg = () => {
       const txt = input.value.trim();
       if (!txt || !connection) return;
-      const msgStr = Protocol.createChatMessage(txt, activeReplyMsg);
-      connection.sendPayload(msgStr);
-      if (App.settings.ghostTyping) connection.sendPayload(Protocol.createGhostTyping('', false));
-      App.renderMessage(JSON.parse(msgStr), true);
-      Synthesizer.playPop();
-      if (navigator.vibrate) navigator.vibrate(10);
+      App.sendChatMessage(txt, activeReplyMsg);
       input.value = '';
       input.style.height = '44px';
       activeReplyMsg = null;
@@ -2268,15 +2491,37 @@ const App = {
     }
   },
 
+  sendChatMessage(text, replyTo = null) {
+    const clean = String(text || '').trim();
+    if (!clean || !connection) return false;
+    const msgStr = Protocol.createChatMessage(clean, replyTo);
+    const ok = connection.sendPayload(msgStr);
+    if (!ok) return false;
+    if (App.settings.ghostTyping) connection.sendPayload(Protocol.createGhostTyping('', false));
+    App.renderMessage(JSON.parse(msgStr), true);
+    Synthesizer.playPop();
+    if (navigator.vibrate) navigator.vibrate(10);
+    return true;
+  },
+
   async _handlePeerHello(msg) {
     if (!msg.deviceId) return;
+    const me = LocalStore.getDeviceIdentity();
     const existing = await LocalStore.getContact(msg.deviceId);
-    const resolvedPairKey =
-      (existing && existing.pairKey) ||
-      (App.activePeerTarget && App.activePeerTarget.pairKey) ||
-      msg.pairKey ||
-      App.proposedPairKey ||
-      null;
+    const localKey = (existing && existing.pairKey) || (App.activePeerTarget && App.activePeerTarget.pairKey) || App.proposedPairKey || null;
+    const remoteKey = msg.pairKey || null;
+
+    // Canonical pairKey resolution: ensure BOTH peers always converge on the EXACT same key!
+    let resolvedPairKey = localKey || remoteKey || (Utils.generateId() + Utils.generateId());
+    if (localKey && remoteKey && localKey !== remoteKey) {
+      // Deterministic tie-breaker: peer with lexicographically smaller deviceId wins
+      resolvedPairKey = String(me.deviceId) < String(msg.deviceId) ? localKey : remoteKey;
+    }
+
+    // If peer doesn't have our resolvedPairKey yet, send HELLO_SYNC so both devices match 100%
+    if (connection && resolvedPairKey && remoteKey !== resolvedPairKey) {
+      connection.sendPayload(Protocol.createHelloSync(me.deviceId, resolvedPairKey));
+    }
 
     const contact = await LocalStore.upsertContact({
       id: msg.deviceId,
@@ -2288,7 +2533,22 @@ const App = {
 
     App.currentPeerId = contact.id;
     App.currentContact = contact;
-    App._setHeaderBrand(LocalStore.getDisplayName(contact), 'Direct P2P Session', true);
+    const displayName = LocalStore.getDisplayName(contact);
+    App._setHeaderBrand(displayName, 'Direct P2P Session', true);
+    if (window.CompanionBridge) CompanionBridge.onPeerNameUpdated(displayName);
+  },
+
+  async _handlePeerHelloSync(msg) {
+    if (!msg.deviceId || !msg.pairKey) return;
+    const existing = await LocalStore.getContact(msg.deviceId);
+    const contact = await LocalStore.upsertContact({
+      ...(existing || {}),
+      id: msg.deviceId,
+      pairKey: msg.pairKey
+    });
+    if (contact && App.currentPeerId === contact.id) {
+      App.currentContact = contact;
+    }
   },
 
   onStateChange(status, msg) {
@@ -2308,6 +2568,12 @@ const App = {
       }
       if (connection) {
         connection.sendPayload(Protocol.createHello(me.deviceId, me.deviceName, App.proposedPairKey));
+      }
+
+      // Authenticate & connect Windows Floating Chat Companion to this room
+      if (window.CompanionBridge && connection) {
+        const peerDisplay = App.activePeerTarget ? LocalStore.getDisplayName(App.activePeerTarget) : 'Peer';
+        CompanionBridge.onRoomConnected(connection.sessionId, peerDisplay, me.deviceName || 'You');
       }
 
       // Auto-send any staged Quick Transfer files / shared text
@@ -2370,6 +2636,8 @@ const App = {
   onMessageRouter(msg) {
     if (msg.type === Protocol.TYPES.HELLO) {
       App._handlePeerHello(msg);
+    } else if (msg.type === Protocol.TYPES.HELLO_SYNC) {
+      App._handlePeerHelloSync(msg);
     } else if (msg.type === Protocol.TYPES.CHAT) {
       App.renderMessage(msg, false);
       if (connection) connection.sendPayload(Protocol.createReceipt(msg.id, 1));
@@ -2413,6 +2681,10 @@ const App = {
       App.updateReceipt(msg.id, msg.status);
     } else if (msg.type && msg.type.startsWith('screen_')) {
       if (connection) connection.handleScreenSignal(msg);
+    } else if (msg.type && msg.type.startsWith('annot_')) {
+      if (window.ScreenController) ScreenController.handleIncomingAnnotation(msg);
+    } else if (msg.type && msg.type.startsWith('call_')) {
+      App._handleCallMessage(msg);
     } else if (msg.type === Protocol.TYPES.BATTERY_REQ) {
       if (navigator.getBattery) {
         navigator
@@ -2577,6 +2849,19 @@ const App = {
     if (!isSelf && App.receiptObserver) {
       wrap.dataset.status = 'deliv';
       App.receiptObserver.observe(wrap);
+    }
+
+    // Sync to YouTube-live-style On-Screen Chat Overlay & Windows Floating Chat Companion
+    const senderLabel = isSelf
+      ? 'You'
+      : App.currentContact
+        ? LocalStore.getDisplayName(App.currentContact)
+        : 'Peer';
+    if (window.ScreenController) {
+      ScreenController.pushLiveChatMessage(senderLabel, msg.text, isSelf);
+    }
+    if (window.CompanionBridge) {
+      CompanionBridge.onChatMessage(msg, isSelf);
     }
   },
 
@@ -2973,20 +3258,255 @@ const App = {
     }
   },
 
+  onLocalScreenCastState(active, stream) {
+    App.setScreenCastButtonState(active);
+    const bar = document.getElementById('sharer-status-bar');
+    const prevWrap = document.getElementById('sharer-annot-preview');
+    const prevVid = document.getElementById('sharer-preview-video');
+    if (bar) bar.classList.toggle('hidden', !active);
+    if (!active && prevWrap) prevWrap.classList.add('hidden');
+    if (prevVid) prevVid.srcObject = active ? stream : null;
+    if (!active && window.ScreenController) {
+      ScreenController.sharerStrokes = [];
+      ScreenController.sharerLaserTrails = [];
+      ScreenController.redrawSharerCanvas();
+    }
+    if (window.CompanionBridge) {
+      CompanionBridge.onScreenShareState(active);
+    }
+    if (active) {
+      App.showToast('Screen sharing started (Video only — no audio)');
+    }
+  },
+
   onScreenCastReceived(stream) {
     const cont = document.getElementById('media-container');
     if (!cont) return;
     cont.classList.remove('hidden');
-    let video = document.getElementById('remote-screen');
-    if (!video) {
-      video = document.createElement('video');
-      video.id = 'remote-screen';
-      video.autoplay = true;
-      video.playsInline = true;
-      video.muted = true;
-      cont.appendChild(video);
+    const video = document.getElementById('remote-screen');
+    if (video) {
+      video.muted = true; // Strictly no audio on screen share
+      video.srcObject = stream;
+      video.play().catch(() => {});
     }
-    video.srcObject = stream;
+    if (window.ScreenController) {
+      ScreenController.resetTransform();
+      setTimeout(() => ScreenController.syncCanvasSize(), 80);
+    }
+    window.scrollTo(0, 0);
+  },
+
+  onScreenCastStopped() {
+    const cont = document.getElementById('media-container');
+    if (cont) cont.classList.add('hidden');
+    const video = document.getElementById('remote-screen');
+    if (video && video.srcObject) video.srcObject = null;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      try {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch (e) {}
+    }
+    if (window.ScreenController) ScreenController.resetAll();
+  },
+
+  // =========================================================================
+  // WhatsApp-Style Audio-Only Voice Call Controller (Strictly NO Video)
+  // =========================================================================
+
+  _updateVoiceCallUI() {
+    const modal = document.getElementById('voice-call-modal');
+    const bar = document.getElementById('voice-call-bar');
+    const incBtns = document.getElementById('vc-modal-incoming-btns');
+    const outBtns = document.getElementById('vc-modal-outgoing-btns');
+    const mName = document.getElementById('vc-modal-name');
+    const mAvatar = document.getElementById('vc-modal-avatar');
+    const mStatus = document.getElementById('vc-modal-status');
+    const barLabel = document.getElementById('vc-peer-label');
+    const headBtn = document.getElementById('btn-call-head');
+    const menuBtn = document.getElementById('btn-voice-call');
+
+    const peerName = App.currentContact ? LocalStore.getDisplayName(App.currentContact) : 'Peer';
+    if (mName) mName.textContent = peerName;
+    if (barLabel) barLabel.textContent = peerName;
+    if (mAvatar) {
+      mAvatar.textContent = Utils.getInitials(peerName);
+      mAvatar.style.background = (App.currentContact && App.currentContact.avatarColor) || Utils.getAvatarColor(App.currentPeerId || peerName);
+    }
+
+    if (headBtn) headBtn.classList.toggle('active-green', App.callState !== 'IDLE');
+    if (menuBtn) menuBtn.classList.toggle('active-green', App.callState !== 'IDLE');
+
+    if (App.callState === 'IDLE') {
+      if (modal) modal.classList.add('hidden');
+      if (bar) bar.classList.add('hidden');
+      const peerMuted = document.getElementById('vc-peer-muted-badge');
+      if (peerMuted) peerMuted.classList.add('hidden');
+    } else if (App.callState === 'INCOMING') {
+      if (bar) bar.classList.add('hidden');
+      if (modal) modal.classList.remove('hidden');
+      if (incBtns) incBtns.classList.remove('hidden');
+      if (outBtns) outBtns.classList.add('hidden');
+      if (mStatus) mStatus.textContent = 'Incoming Voice Call · Audio Only';
+    } else if (App.callState === 'OUTGOING') {
+      if (bar) bar.classList.add('hidden');
+      if (modal) modal.classList.remove('hidden');
+      if (incBtns) incBtns.classList.add('hidden');
+      if (outBtns) outBtns.classList.remove('hidden');
+      if (mStatus) mStatus.textContent = 'Calling... · Audio Only';
+    } else if (App.callState === 'ACTIVE') {
+      if (modal) modal.classList.add('hidden');
+      if (bar) bar.classList.remove('hidden');
+    }
+  },
+
+  async startVoiceCall() {
+    if (!connection) return;
+    if (App.callState === 'ACTIVE') {
+      App.showToast('Voice call already active');
+      return;
+    }
+    if (App.callState === 'INCOMING') {
+      App.acceptIncomingCall();
+      return;
+    }
+    if (App.callState === 'OUTGOING') return;
+
+    App.callState = 'OUTGOING';
+    App.callMuted = false;
+    App._updateVoiceCallUI();
+    Synthesizer.startRingtone(false);
+    connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_INVITE));
+  },
+
+  async acceptIncomingCall() {
+    if (!connection || App.callState !== 'INCOMING') return;
+    Synthesizer.stopRingtone();
+    try {
+      KeepAlive.stop();
+      await connection.startVoiceAudio();
+      App.callState = 'ACTIVE';
+      App.callMuted = false;
+      App._startCallTimer();
+      App._updateVoiceCallUI();
+      App._syncMuteButtonUI();
+      connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_ACCEPT));
+      if (window.CompanionBridge) CompanionBridge.onCallState(true);
+    } catch (err) {
+      App.showAlert(err.message || 'Microphone access was denied.', 'Voice Call Failed');
+      App.rejectIncomingCall();
+    }
+  },
+
+  rejectIncomingCall() {
+    Synthesizer.stopRingtone();
+    if (connection && App.callState === 'INCOMING') {
+      connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_REJECT));
+    }
+    App.callState = 'IDLE';
+    App._updateVoiceCallUI();
+  },
+
+  async endVoiceCall(notifyPeer = true) {
+    const wasInCall = App.callState !== 'IDLE';
+    Synthesizer.stopRingtone();
+    clearInterval(App.callTimer);
+    App.callTimer = null;
+    App.callState = 'IDLE';
+    App.callMuted = false;
+
+    const audioEl = document.getElementById('remote-call-audio');
+    if (audioEl && audioEl.srcObject) audioEl.srcObject = null;
+
+    if (connection) {
+      if (notifyPeer && wasInCall) {
+        connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_END));
+      }
+      await connection.stopVoiceAudio(notifyPeer);
+      KeepAlive.start();
+    }
+
+    App._updateVoiceCallUI();
+    App._syncMuteButtonUI();
+    if (window.CompanionBridge) CompanionBridge.onCallState(false);
+  },
+
+  toggleCallMute() {
+    if (App.callState !== 'ACTIVE' || !connection) return;
+    App.callMuted = !App.callMuted;
+    connection.setVoiceMuted(App.callMuted);
+    connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_MUTE, { muted: App.callMuted }));
+    App._syncMuteButtonUI();
+  },
+
+  _syncMuteButtonUI() {
+    const btn = document.getElementById('btn-vc-mute');
+    if (!btn) return;
+    btn.classList.toggle('muted', App.callMuted);
+    btn.title = App.callMuted ? 'Unmute microphone' : 'Mute microphone';
+  },
+
+  _startCallTimer() {
+    clearInterval(App.callTimer);
+    App.callStartTime = Date.now();
+    const timerEl = document.getElementById('vc-timer');
+    if (timerEl) timerEl.textContent = '00:00';
+    App.callTimer = setInterval(() => {
+      const secs = Math.floor((Date.now() - App.callStartTime) / 1000);
+      if (timerEl) {
+        timerEl.textContent = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+      }
+    }, 1000);
+  },
+
+  onVoiceTrackReceived(stream) {
+    const audioEl = document.getElementById('remote-call-audio');
+    if (!audioEl) return;
+    audioEl.srcObject = stream;
+    audioEl.play().catch(() => {});
+  },
+
+  async _handleCallMessage(msg) {
+    if (!msg || !msg.type) return;
+    if (msg.type === Protocol.TYPES.CALL_INVITE) {
+      if (App.callState !== 'IDLE') {
+        if (connection) connection.sendPayload(Protocol.createCallCommand(Protocol.TYPES.CALL_REJECT));
+        return;
+      }
+      App.callState = 'INCOMING';
+      App._updateVoiceCallUI();
+      Synthesizer.startRingtone(true);
+      if (navigator.vibrate) navigator.vibrate([180, 120, 180]);
+    } else if (msg.type === Protocol.TYPES.CALL_ACCEPT) {
+      if (App.callState !== 'OUTGOING' || !connection) return;
+      Synthesizer.stopRingtone();
+      try {
+        KeepAlive.stop();
+        await connection.startVoiceAudio();
+        App.callState = 'ACTIVE';
+        App.callMuted = false;
+        App._startCallTimer();
+        App._updateVoiceCallUI();
+        App._syncMuteButtonUI();
+        if (window.CompanionBridge) CompanionBridge.onCallState(true);
+      } catch (err) {
+        App.showAlert(err.message || 'Microphone access was denied.', 'Voice Call Failed');
+        App.endVoiceCall(true);
+      }
+    } else if (msg.type === Protocol.TYPES.CALL_REJECT) {
+      Synthesizer.stopRingtone();
+      App.callState = 'IDLE';
+      App._updateVoiceCallUI();
+      App.showToast('Call declined');
+    } else if (msg.type === Protocol.TYPES.CALL_END) {
+      await App.endVoiceCall(false);
+      App.showToast('Voice call ended');
+    } else if (msg.type === Protocol.TYPES.CALL_MUTE) {
+      const badge = document.getElementById('vc-peer-muted-badge');
+      if (badge) badge.classList.toggle('hidden', !msg.muted);
+    } else if (msg.type === Protocol.TYPES.CALL_OFFER || msg.type === Protocol.TYPES.CALL_ANSWER) {
+      if (connection) await connection.handleCallSdpSignal(msg);
+    }
   }
 };
 

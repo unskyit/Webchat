@@ -77,8 +77,11 @@ body.dark-mode {
 
 html, body {
   width: 100%;
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
+  position: fixed;
+  inset: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   background-color: var(--bg-outer);
   color: var(--text-main);
   font-family: var(--font-sans);
@@ -2443,4 +2446,651 @@ input:checked + .slider:before { transform: translateX(20px); }
 
 .prev-history-msg {
   opacity: 0.76;
+}
+
+
+/* ==========================================================================
+   v16 Upgrades: Top-Anchored Screen Share, Pinch-Zoom, Live On-Screen Chat,
+   Live Screen Annotations, WhatsApp-Style Voice Call & Windows Companion UI
+   ========================================================================== */
+
+/* Top-Anchored Screen Share Container (never scrolls off-screen on mobile) */
+#media-container {
+  position: relative;
+  width: 100%;
+  height: 40%;
+  min-height: 185px;
+  max-height: 46%;
+  background: #05070c;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 16;
+  flex-shrink: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#media-container.expanded {
+  height: 58%;
+  max-height: 62%;
+}
+
+body.kb-open #media-container {
+  height: 36%;
+  min-height: 140px;
+  max-height: 42%;
+}
+
+#media-container:fullscreen,
+#media-container:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  min-height: 100vh;
+  background: #000000;
+}
+
+#screen-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+
+#screen-viewport.annotating {
+  cursor: crosshair;
+}
+
+#screen-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+#remote-screen {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+#screen-annotate-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Floating Screen Controls Bar */
+.screen-controls-bar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  z-index: 24;
+  pointer-events: none;
+}
+
+.sc-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-radius: 999px;
+  padding: 3px;
+  pointer-events: auto;
+}
+
+.sc-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 700;
+  padding: 0;
+  margin: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sc-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.sc-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.sc-zoom-pill {
+  width: auto;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+#screen-zoom-badge.zoomed {
+  color: #60a5fa;
+}
+
+/* Live Screen Annotation Sub-Toolbar */
+.screen-annot-toolbar {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 26;
+}
+
+.annot-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--sw);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.annot-swatch.active {
+  transform: scale(1.18);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.annot-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.2);
+  margin: 0 2px;
+}
+
+.annot-tool-btn {
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin: 0;
+}
+
+.annot-tool-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+/* YouTube-Live-Style On-Screen Chat Overlay */
+.live-chat-overlay {
+  position: absolute;
+  bottom: 10px;
+  width: min(230px, 56%);
+  max-height: 58%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 22;
+  pointer-events: none;
+}
+
+.live-chat-overlay.pos-right {
+  right: 10px;
+  align-items: flex-end;
+}
+
+.live-chat-overlay.pos-left {
+  left: 10px;
+  align-items: flex-start;
+}
+
+.live-chat-messages {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  max-height: 130px;
+}
+
+#media-container:fullscreen .live-chat-messages,
+#media-container:-webkit-full-screen .live-chat-messages {
+  max-height: 260px;
+}
+
+.live-chat-pill {
+  max-width: 100%;
+  padding: 5px 9px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f8fafc;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  word-break: break-word;
+  transition: opacity 0.45s ease;
+  animation: lcpIn 0.2s ease;
+}
+
+.live-chat-pill.self {
+  background: rgba(37, 99, 235, 0.62);
+}
+
+.live-chat-pill.faded {
+  opacity: 0.36;
+}
+
+.live-chat-pill .lcp-author {
+  font-weight: 700;
+  color: #93c5fd;
+  margin-right: 5px;
+}
+
+.live-chat-pill.self .lcp-author {
+  color: #e0f2fe;
+}
+
+@keyframes lcpIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.live-chat-quick-form {
+  display: none;
+  width: 100%;
+  gap: 4px;
+  pointer-events: auto;
+  margin-top: 2px;
+}
+
+#media-container:fullscreen .live-chat-quick-form,
+#media-container:-webkit-full-screen .live-chat-quick-form {
+  display: flex;
+}
+
+.live-chat-quick-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.68);
+  color: #ffffff;
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.live-chat-quick-form button {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: var(--primary);
+  color: #ffffff;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+}
+
+/* Sharer Control Bar + Annotation Preview + Hover Chat */
+.sharer-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.14), rgba(37, 99, 235, 0.12));
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  flex-shrink: 0;
+  z-index: 15;
+}
+
+.sharer-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-main);
+}
+
+.sharer-bar-left small {
+  color: var(--text-sub);
+  font-weight: 500;
+}
+
+.sharer-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+}
+
+.sharer-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sharer-mini-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  width: auto;
+  margin: 0;
+}
+
+.sharer-mini-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+
+.sharer-mini-btn.danger {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+}
+
+.sharer-annot-preview {
+  position: relative;
+  width: 100%;
+  height: 170px;
+  background: #090c14;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+#sharer-preview-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+#sharer-annot-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.sharer-hover-chat {
+  position: fixed;
+  top: 72px;
+  right: 16px;
+  width: min(290px, calc(100vw - 32px));
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: opacity 0.35s ease;
+  pointer-events: auto;
+}
+
+.sharer-hover-chat.translucent {
+  opacity: 0.36;
+}
+
+.sharer-hover-chat:hover {
+  opacity: 1 !important;
+}
+
+.sharer-hover-bubble {
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #f8fafc;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+.sharer-hover-bubble strong {
+  display: block;
+  font-size: 0.72rem;
+  color: #93c5fd;
+  margin-bottom: 2px;
+}
+
+/* WhatsApp-Style Audio-Only Voice Call UI */
+.header-call-btn {
+  color: var(--success) !important;
+  background: var(--success-soft) !important;
+  border-radius: 10px !important;
+}
+
+.header-call-btn.active-green {
+  background: var(--success) !important;
+  color: #ffffff !important;
+}
+
+.voice-call-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  color: #ffffff;
+  font-size: 0.83rem;
+  font-weight: 600;
+  flex-shrink: 0;
+  z-index: 19;
+}
+
+.vc-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vc-pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ffffff;
+  animation: vcPulse 1.4s infinite ease-in-out;
+}
+
+@keyframes vcPulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.75; }
+  50% { transform: scale(1.2); opacity: 1; }
+}
+
+.vc-timer {
+  background: rgba(0, 0, 0, 0.18);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+}
+
+.vc-peer-muted {
+  background: rgba(0, 0, 0, 0.28);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+}
+
+.vc-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.vc-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+}
+
+.vc-btn.muted {
+  background: #f59e0b;
+  color: #111827;
+}
+
+.vc-btn.vc-end {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.voice-call-card {
+  width: min(320px, 90vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 28px 22px 24px;
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+}
+
+.vc-avatar-ring {
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  margin: 0 auto 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--success-soft);
+  animation: vcPulse 1.6s infinite ease-in-out;
+}
+
+.vc-avatar-lg {
+  width: 64px;
+  height: 64px;
+  font-size: 1.4rem;
+}
+
+.vc-modal-sub {
+  font-size: 0.84rem;
+  color: var(--text-sub);
+  margin: 6px 0 22px;
+}
+
+.vc-modal-btns {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.vc-circle-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  border: none;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
+}
+
+.vc-circle-btn.accept {
+  background: linear-gradient(135deg, #10b981, #059669);
+}
+
+.vc-circle-btn.reject {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+}
+
+/* Windows Floating Chat Companion Setting Row */
+.setting-row-inline {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.companion-meta-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.companion-status-pill {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-sub);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.companion-status-pill.online {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: rgba(16, 185, 129, 0.3);
 }

@@ -1,21 +1,28 @@
-# Webchat — Direct P2P Chat, Quick Transfer & Local History
+# Webchat v16 — Direct P2P Chat, Voice Call, Annotated Screen Share & Windows Floating Companion
 
-Zero-build, static GitHub Pages PWA for direct peer-to-peer chat, high-speed file transfer, collaborative drawing, screen sharing, local chat history, and serverless Quick Connect.
+Zero-server, privacy-first peer-to-peer chat, high-speed file transfer, audio-only voice calling, and annotated screen sharing hosted statically on GitHub Pages.
 
-## What's New in v15
-- **Windows File Explorer & Android Share Integration (Quick Transfer)**:
-  - Native PWA `file_handlers` (`window.launchQueue`, `single-client`) lets you right-click any file in Windows File Explorer → **Open with → Webchat** to launch Webchat with the file pre-loaded in a Quick Transfer staging tray (or send immediately if already connected).
-  - Optional **Windows Right-Click Menu Setup** inside Settings generates a 1-click `.reg` file (user-level `HKCU`, no admin required) to add a top-level **"Quick Transfer with Webchat"** entry plus a matching remove `.reg` file.
-  - Native Android **Web Share Target** (`share_target` + Service Worker `POST` inbox) lets you share images, files, text, or links directly from Android's Share sheet into Webchat.
-- **WhatsApp-Style Recent Chats & Local History**:
-  - Dedicated **Recent** tab on the home screen showing past participants with colored avatars, custom renameable names, last message preview, and smart timestamps.
-  - **Select & Clear**: Delete individual selected chats, clear a single participant's messages, or clear all local history stored on your device (IndexedDB).
-  - **Distinct Archive View**: Past conversations open in a clean read-only archive view with date divider pills, full timestamps, tap-to-copy text, image/drawing thumbnail previews, `.txt` export, and a 1-tap **Quick Connect** footer button.
-- **Serverless Quick Connect**:
-  - During your first encrypted WebRTC session (Cloud OTP or Offline QR), both devices exchange a private 256-bit `pairKey` stored only locally.
-  - Later, both users simply open **Recent** and tap **⚡ Quick Connect** on each other's name—no PIN typing and no custom server. Both devices derive the same unguessable private rendezvous room ID (`SHA-256`) and auto-negotiate Host/Joiner roles with deterministic glare resolution.
-- **Redesigned Drawing Toolbar**:
-  - Floating, zero-horizontal-scroll toolbar with crisp inline SVG icons, quick-tap color swatches + custom picker, brush sizes, **Undo & Redo**, clear, save PNG, native share, send to chat, and collapse toggle.
+## What's New in v16
+- **Top-Anchored Mobile Screen Sharing & Pinch-to-Zoom**: VisualViewport locking keeps shared desktop screens anchored cleanly at the top even when the mobile keyboard opens. Pinch with two fingers (1x–5x), drag to pan, double-tap to zoom/reset, or tap Expand.
+- **YouTube-Live-Style On-Screen Chat**: Toggle translucent live chat overlays on the **Left**, **Right**, or **Off** while viewing a shared screen (with quick-reply input in fullscreen).
+- **Live Screen Annotations**: Viewers can draw with a Pen or fading Laser Pointer directly on the shared screen (normalized letterbox-accurate coordinates) — synced in real time to the sharer's web app and Windows desktop overlay.
+- **Audio-Only Voice Calling**: Clean WhatsApp-style voice calls (Accept / Reject / Mute / End Call) accessible from the header phone icon or `+` menu. Strictly audio-only (no camera) and screen sharing remains strictly video-only (no audio).
+- **Bidirectional Quick Connect**: Either device can tap Quick Connect in any order with automatic glare resolution, stale-offer recovery, and canonical `pairKey` synchronization.
+- **Windows Floating Chat Companion (Tauri 2)**: Lightweight frosted-glass always-on-top Windows overlay (`windows-companion/`) with live two-way room chat sync, mouse-aware intelligent transparency & idle click-through, system tray restore, and transparent click-through desktop annotations. Toggling **Enable Windows Floating Chat** off hides the overlay without disconnecting your room, screen share, or voice call.
 
 ## Deploy to GitHub Pages
-Upload all files in this folder directly to the root of your GitHub repository and enable **Settings → Pages → Deploy from branch**. No build step required.
+1. Extract this ZIP and upload all root files directly to your GitHub repository root (no build step required).
+2. Enable **GitHub Pages** (`Settings → Pages → Deploy from branch → main / root`).
+
+## Build the Windows Floating Chat Companion (`.exe` / `.msi`)
+- **Via GitHub Actions (No local Rust setup needed)**:
+  1. Push this repo (including `windows-companion/` and `.github/workflows/build-windows-companion.yml`) to GitHub.
+  2. Open **Actions → Build Windows Floating Chat Companion (Tauri 2) → Run workflow**.
+  3. Download the compiled `Webchat-Windows-Floating-Companion` `.exe` / `.msi` from the workflow artifacts.
+- **Locally on Windows**:
+  ```powershell
+  cd windows-companion
+  cargo install tauri-cli --version "^2"
+  cargo tauri build
+  ```
+- **Privacy Guarantees**: Loopback-only (`127.0.0.1:47821`) authenticated with an ephemeral per-session room token. Zero screenshots, zero desktop recording, zero keyboard monitoring, zero mic/camera access, and zero local disk message history by default.

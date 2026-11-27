@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Webchat Screen Annotations</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      background: transparent;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="overlay"></canvas>
+  <script>
+    const { listen } = window.__TAURI__.event;
+    const canvas = document.getElementById('overlay');
+    const ctx = canvas.getContext('2d');
+
+    const strokes = [];
+    const lasers = [];
+    let rafId = null;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(window.innerWidth * dpr);
+      canvas.height = Math.round(window.innerHeight * dpr);
+      redraw();
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function redraw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const scale = Math.max(1, canvas.width / 1280);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const drawList = (st, alpha) => {
+        if (!st.points || !st.points.length) return;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = st.color || '#ef4444';
+        ctx.lineWidth = (st.width || 4) * scale;
+        if (st.tool === 'laser') {
+          ctx.shadowColor = st.color || '#ef4444';
+          ctx.shadowBlur = 14 * scale;
+        }
+        ctx.beginPath();
+        const p0 = st.points[0];
+        ctx.moveTo(p0.x * canvas.width, p0.y * canvas.height);
+        for (let i = 1; i < st.points.length; i++) {
+          ctx.lineTo(st.points[i].x * canvas.width, st.points[i].y * canvas.height);
+        }
+        if (st.points.length === 1) {
+          ctx.lineTo(p0.x * canvas.width + 0.5, p0.y * canvas.height + 0.5);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      for (const s of strokes) drawList(s, 0.94);
+
+      const now = Date.now();
+      for (let i = lasers.length - 1; i >= 0; i--) {
+        const l = lasers[i];
+        const lastT = l.points.length ? l.points[l.points.length - 1].t : 0;
+        const age = now - lastT;
+        if (age > 1800) {
+          lasers.splice(i, 1);
+          continue;
+        }
+        drawList(l, Math.max(0, 1 - age / 1800));
+      }
+    }
+
+    function ensureLaserLoop() {
+      if (rafId) return;
+      const tick = () => {
+        if (!lasers.length) {
+          rafId = null;
+          return;
+        }
+        redraw();
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    }
+
+    listen('annot:event', (event) => {
+      const msg = event.payload;
+      if (!msg || !msg.type) return;
+      if (msg.type === 'annot_st') {
+        const st = {
+          id: msg.id,
+          tool: msg.tool || 'pen',
+          color: msg.color || '#ef4444',
+          width: msg.width || 4,
+          points: [{ x: msg.x, y: msg.y, t: Date.now() }]
+        };
+        if (st.tool === 'laser') {
+          lasers.push(st);
+          ensureLaserLoop();
+        } else {
+          strokes.push(st);
+        }
+        redraw();
+      } else if (msg.type === 'annot_pt') {
+        const st = [...strokes, ...lasers].find((s) => s.id === msg.id);
+        if (st) {
+          st.points.push({ x: msg.x, y: msg.y, t: Date.now() });
+          redraw();
+        }
+      } else if (msg.type === 'annot_undo') {
+        strokes.pop();
+        redraw();
+      } else if (msg.type === 'annot_clear') {
+        strokes.length = 0;
+        lasers.length = 0;
+        redraw();
+      }
+    });
+  </script>
+</body>
+</html>

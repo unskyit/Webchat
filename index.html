@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Webchat — Direct P2P Chat & Fast File Transfer</title>
-  <meta name="description" content="Zero-server peer-to-peer chat, high-speed file transfer, live drawing, and screen sharing.">
+  <title>Webchat — Direct P2P Chat, Voice &amp; Screen Share</title>
+  <meta name="description" content="Zero-server peer-to-peer chat, high-speed file transfer, audio-only voice calling, live drawing, and annotated screen sharing.">
   <meta name="theme-color" id="meta-theme-color" content="#f8fafc">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,6 +15,9 @@
   <link rel="apple-touch-icon" href="./icon.svg">
 </head>
 <body class="light-mode">
+  <!-- Hidden remote audio element strictly for audio-only voice calls -->
+  <audio id="remote-call-audio" autoplay playsinline></audio>
+
   <div class="app-shell">
     <header class="app-header">
       <div class="header-content">
@@ -38,12 +41,57 @@
       </div>
     </header>
 
+    <!-- Active Voice Call Top Bar (WhatsApp-style, audio-only) -->
+    <div id="voice-call-bar" class="voice-call-bar hidden">
+      <div class="vc-left">
+        <span class="vc-pulse-dot"></span>
+        <span class="vc-label" id="vc-peer-label">Voice Call</span>
+        <span class="vc-timer mono" id="vc-timer">00:00</span>
+        <span class="vc-peer-muted hidden" id="vc-peer-muted-badge">Peer muted</span>
+      </div>
+      <div class="vc-actions">
+        <button id="btn-vc-mute" class="vc-btn" type="button" title="Mute / Unmute microphone" aria-label="Mute microphone">
+          <svg id="vc-mic-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+        </button>
+        <button id="btn-vc-end" class="vc-btn vc-end" type="button" title="End Call" aria-label="End Call">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+        </button>
+      </div>
+    </div>
+
     <!-- Status Banners -->
     <div id="peer-warn-banner" class="status-banner warn hidden">Peer is about to disconnect...</div>
     <div id="reconnect-banner" class="status-banner info hidden">Connection unstable — reconnecting...</div>
 
     <!-- Main App Container -->
     <main id="app-container"></main>
+  </div>
+
+  <!-- Incoming / Outgoing Voice Call Sheet (WhatsApp-style, Audio Only) -->
+  <div id="voice-call-modal" class="modal-overlay hidden">
+    <div class="voice-call-card">
+      <div class="vc-avatar-ring">
+        <div id="vc-modal-avatar" class="avatar-circle vc-avatar-lg">P</div>
+      </div>
+      <h3 id="vc-modal-name">Peer</h3>
+      <p id="vc-modal-status" class="vc-modal-sub">Incoming Voice Call · Audio Only</p>
+      <div class="vc-modal-btns" id="vc-modal-incoming-btns">
+        <button id="btn-call-reject" class="vc-circle-btn reject" type="button" title="Reject Call">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+          <span>Reject</span>
+        </button>
+        <button id="btn-call-accept" class="vc-circle-btn accept" type="button" title="Accept Call">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+          <span>Accept</span>
+        </button>
+      </div>
+      <div class="vc-modal-btns hidden" id="vc-modal-outgoing-btns">
+        <button id="btn-call-cancel" class="vc-circle-btn reject" type="button" title="End Call">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+          <span>End Call</span>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- Toast Container -->
@@ -187,6 +235,21 @@
           <input type="text" id="input-device-name" maxlength="40" placeholder="e.g. Windows PC" class="compact-input">
         </div>
 
+        <!-- Enable Windows Floating Chat Companion -->
+        <div class="setting-row setting-row-col">
+          <div class="setting-row-inline">
+            <div class="setting-text">
+              <span>Enable Windows Floating Chat</span>
+              <small>Always-on-top frosted chat overlay (hiding keeps session active)</small>
+            </div>
+            <label class="switch"><input type="checkbox" id="toggle-win-companion"><span class="slider"></span></label>
+          </div>
+          <div class="companion-meta-row">
+            <span id="win-companion-status" class="companion-status-pill">Disabled</span>
+            <button id="btn-restore-companion" class="mini-ghost-btn hidden" type="button">Restore Window</button>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-text">
             <span>Dark Mode</span>
@@ -198,7 +261,7 @@
         <div class="setting-row">
           <div class="setting-text">
             <span>Sound Effects</span>
-            <small>Subtle send &amp; receive tones</small>
+            <small>Subtle send, receive &amp; call tones</small>
           </div>
           <label class="switch"><input type="checkbox" id="toggle-sound"><span class="slider"></span></label>
         </div>
@@ -274,6 +337,81 @@
         </div>
       </div>
 
+      <!-- Top-Anchored Screen Share Viewer (Never scrolls off-screen on mobile) -->
+      <div id="media-container" class="hidden">
+        <div id="screen-viewport">
+          <div id="screen-stage">
+            <video id="remote-screen" autoplay playsinline muted></video>
+            <canvas id="screen-annotate-canvas"></canvas>
+          </div>
+        </div>
+
+        <!-- Compact Floating Screen Controls -->
+        <div class="screen-controls-bar">
+          <div class="sc-group">
+            <button id="btn-screen-zoom-out" class="sc-btn" type="button" title="Zoom out">−</button>
+            <button id="btn-screen-zoom-reset" class="sc-btn sc-zoom-pill" type="button" title="Reset zoom"><span id="screen-zoom-badge">1.0x</span></button>
+            <button id="btn-screen-zoom-in" class="sc-btn" type="button" title="Zoom in">+</button>
+          </div>
+          <div class="sc-group">
+            <button id="btn-screen-annot-toggle" class="sc-btn" type="button" title="Annotate on peer screen">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+            </button>
+            <button id="btn-live-chat-toggle" class="sc-btn active" type="button" title="Toggle On-Screen Chat (Right / Left / Off)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+            </button>
+            <button id="btn-screen-expand" class="sc-btn" type="button" title="Expand / Compact height">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            </button>
+            <button id="btn-fullscreen-cast" class="sc-btn" type="button" title="Fullscreen">⛶</button>
+          </div>
+        </div>
+
+        <!-- Live Screen Annotation Sub-Toolbar -->
+        <div id="screen-annot-toolbar" class="screen-annot-toolbar hidden">
+          <button type="button" class="annot-swatch active" data-color="#ef4444" style="--sw:#ef4444;" title="Red"></button>
+          <button type="button" class="annot-swatch" data-color="#f59e0b" style="--sw:#f59e0b;" title="Yellow"></button>
+          <button type="button" class="annot-swatch" data-color="#06b6d4" style="--sw:#06b6d4;" title="Cyan"></button>
+          <button type="button" class="annot-swatch" data-color="#22c55e" style="--sw:#22c55e;" title="Green"></button>
+          <span class="annot-sep"></span>
+          <button id="btn-annot-pen" class="annot-tool-btn active" type="button" title="Pen">Pen</button>
+          <button id="btn-annot-laser" class="annot-tool-btn" type="button" title="Fading Laser Pointer">Laser</button>
+          <button id="btn-annot-undo" class="annot-tool-btn" type="button" title="Undo">↩</button>
+          <button id="btn-annot-clear" class="annot-tool-btn" type="button" title="Clear">✕</button>
+        </div>
+
+        <!-- YouTube-Live-Style On-Screen Chat Overlay (Left / Right) -->
+        <div id="live-chat-overlay" class="live-chat-overlay pos-right">
+          <div id="live-chat-messages" class="live-chat-messages"></div>
+          <form id="live-chat-quick-form" class="live-chat-quick-form">
+            <input id="live-chat-quick-input" type="text" placeholder="Send live message..." autocomplete="off">
+            <button type="submit" title="Send">➤</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Sharer Control Bar + Live Annotation Preview (Shown to person sharing screen) -->
+      <div id="sharer-status-bar" class="sharer-status-bar hidden">
+        <div class="sharer-bar-left">
+          <span class="sharer-live-dot"></span>
+          <span>Sharing Screen <small>(Video Only)</small></span>
+        </div>
+        <div class="sharer-bar-actions">
+          <button id="btn-sharer-preview-toggle" class="sharer-mini-btn" type="button" title="Toggle Live Annotation Preview">Annotations</button>
+          <button id="btn-sharer-pip" class="sharer-mini-btn" type="button" title="Pop-out Floating Chat (PiP)">Float Chat</button>
+          <button id="btn-sharer-stop" class="sharer-mini-btn danger" type="button">Stop</button>
+        </div>
+      </div>
+      <div id="sharer-annot-preview" class="sharer-annot-preview hidden">
+        <video id="sharer-preview-video" autoplay playsinline muted></video>
+        <canvas id="sharer-annot-canvas"></canvas>
+      </div>
+
+      <!-- Low-Opacity Hover Chat Toast (Sharer Side In-App Notification) -->
+      <div id="sharer-hover-chat" class="sharer-hover-chat hidden">
+        <div id="sharer-hover-list"></div>
+      </div>
+
       <!-- Redesigned Zero-Scroll Floating Drawing Toolbar -->
       <div id="draw-toolbar" class="hidden">
         <div id="draw-toolbar-content">
@@ -329,10 +467,6 @@
       </div>
 
       <div class="chat-wrapper">
-        <div id="media-container" class="hidden">
-          <button id="btn-fullscreen-cast" class="overlay-btn" type="button" title="Fullscreen / Zoom">⛶</button>
-          <video id="remote-screen" autoplay playsinline muted></video>
-        </div>
         <canvas id="chat-canvas"></canvas>
         <div id="chat-log"></div>
         <button id="scroll-down-btn" class="hidden" type="button" title="Scroll to latest">
@@ -363,9 +497,11 @@
               <button class="action-btn" id="btn-file" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg> Send Files</button>
               <button class="action-btn" id="btn-set-dir" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg> Set Save Folder</button>
               <div class="menu-divider"></div>
+              <button class="action-btn" id="btn-voice-call" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg> Voice Call (Audio)</button>
+              <button class="action-btn" id="btn-screen-cast" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg> Share Screen</button>
+              <div class="menu-divider"></div>
               <button class="action-btn" id="btn-draw-canvas" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><path d="M12 8v8"></path><path d="M8 12h8"></path></svg> Draw on Canvas</button>
               <button class="action-btn" id="btn-draw-chat" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg> Draw on Chat</button>
-              <button class="action-btn" id="btn-screen-cast" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg> Share Screen</button>
               <div class="menu-divider"></div>
               <button class="action-btn" id="btn-chat-settings" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg> Settings &amp; Info</button>
             </div>
@@ -393,6 +529,8 @@
   <script src="./draw.js"></script>
   <script src="./filesystem.js"></script>
   <script src="./webrtc.js"></script>
+  <script src="./screen-controller.js"></script>
+  <script src="./companion-bridge.js"></script>
   <script src="./app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
